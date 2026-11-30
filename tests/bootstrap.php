@@ -1,7 +1,6 @@
 <?php
 /**
- * PHPUnit bootstrap: loads the WordPress test library against the disposable MySQL 9 server
- * and the plugin as a must-use plugin.
+ * Load the WordPress test library and plugin against the selected disposable database.
  */
 
 require dirname( __DIR__ ) . '/vendor/autoload.php';
@@ -17,7 +16,7 @@ list( $jet_ai_search_host, $jet_ai_search_port ) = array_pad( explode( ':', $jet
 $jet_ai_search_link = @mysqli_connect( $jet_ai_search_host, $jet_ai_search_db['user'], $jet_ai_search_db['password'], '', (int) $jet_ai_search_port );
 
 if ( ! $jet_ai_search_link ) {
-	fwrite( STDERR, "Cannot reach the test MySQL at {$jet_ai_search_db['host']}. Start it with tests/bin/test-servers.sh start.\n" );
+	fwrite( STDERR, "Cannot reach the disposable test database at {$jet_ai_search_db['host']}. Start the corresponding server with tests/bin/test-servers.sh.\n" );
 	exit( 1 );
 }
 
@@ -42,3 +41,4 @@ require __DIR__ . '/includes/class-failing-wpdb.php';
 require __DIR__ . '/includes/class-search-wpdb.php';
 require __DIR__ . '/includes/class-search-fixtures.php';
 require __DIR__ . '/includes/class-mysql-test-case.php';
+require __DIR__ . '/includes/class-mariadb-vector-test-case.php';

@@ -9,8 +9,13 @@ namespace JET_AI_Search\Tests;
  */
 class Test_Env {
 
+	/** @return bool Whether WordPress is using the dedicated MariaDB acceptance database. */
+	public static function is_mariadb_vector_run() {
+		return '1' === getenv( 'JET_AI_SEARCH_TEST_MARIADB_VECTOR' );
+	}
+
 	/**
-	 * Main MySQL 9 server that hosts the WordPress test install.
+	 * Disposable database that hosts the WordPress test install. Defaults to MySQL 9.
 	 *
 	 * @return array { host, user, password, name }
 	 */
@@ -36,12 +41,13 @@ class Test_Env {
 	/**
 	 * Host of an auxiliary probe target, or null when it is not configured.
 	 *
-	 * @param  string $name MYSQL8 or MARIADB.
+	 * @param  string $name MYSQL9, MYSQL8 or MARIADB.
 	 * @return string host:port
 	 */
 	public static function probe_host( $name ) {
 
 		$defaults = [
+			'MYSQL9'  => '127.0.0.1:13309',
 			'MYSQL8'  => '127.0.0.1:13307',
 			'MARIADB' => '127.0.0.1:13308',
 		];

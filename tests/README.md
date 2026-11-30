@@ -29,11 +29,31 @@ PHPUnit runs against disposable database servers, started as plain local process
 tests/bin/test-servers.sh start   # MySQL 9 on 13309 (WordPress test install),
                                   # MySQL 8.0 on 13307 and MariaDB on 13308 (probe checks)
 vendor/bin/phpunit                # unit + integration (about 1.5 minutes)
-vendor/bin/phpunit --group slow   # 100,000-fragment clear test (about 30 seconds)
+vendor/bin/phpunit --group slow --exclude-group mariadb-vector
 tests/bin/test-servers.sh stop
 ```
 
 The servers ignore any global `my.cnf` (`--no-defaults`).
+
+## MariaDB native vector storage verification
+
+Install the keg-only `mariadb@11.8` formula or set `MARIADB_VECTOR_BIN` to the path of a MariaDB 11.8 or later `mariadbd` binary. Use unused loopback ports and a temporary server state directory. The MySQL 9 and MariaDB 10.11 processes provide unsupported-probe fixtures. Port `13310` hosts the disposable WordPress install and the native vector integration tests.
+
+```sh
+export JET_AI_SEARCH_TEST_STATE="$(mktemp -d /tmp/jet-ai-search.XXXXXX)"
+tests/bin/test-servers.sh start
+tests/bin/test-servers.sh start-mariadb-vector
+
+export JET_AI_SEARCH_TEST_MARIADB_VECTOR=1
+export JET_AI_SEARCH_TEST_DB_HOST=127.0.0.1:13310
+export JET_AI_SEARCH_TEST_DB_NAME=jet_ai_search_mariadb_tests
+vendor/bin/phpunit --group mariadb-vector --exclude-group slow
+vendor/bin/phpunit --group slow --filter MariaDBVectorClearVolumeTest
+
+tests/bin/test-servers.sh stop
+```
+
+The fixture administrator creates and removes temporary users, roles and prefixed tables. One probe and lifecycle case uses a separate account with only the documented effective privileges. Two worker processes race independent database connections, and the WordPress search case supplies a deterministic embedding in-process. The volume case creates 100,000 fragments with 1,536 coordinates each and can take several minutes. [Acceptance record](STORE-004-acceptance.md)
 
 `DISTANCE()` exists only on MySQL HeatWave and MySQL AI. The Community suite exercises the PHP path and runs the ranking SQL with controlled native scores to verify the query's behavior. Unit tests also check prepared inputs, routing, and the PHP fallback after a failed ranking statement.
 
@@ -60,13 +80,14 @@ The benchmark verifies ten ranked hits on every call and prints the server versi
 | Variable | Default |
 | --- | --- |
 | `JET_AI_SEARCH_TEST_DB_HOST`, `_USER`, `_PASSWORD`, `_NAME` | `127.0.0.1:13309`, `root`, empty, `jet_ai_search_tests` |
-| `JET_AI_SEARCH_TEST_MYSQL8_HOST` | `127.0.0.1:13307` |
+| `JET_AI_SEARCH_TEST_MYSQL9_HOST`, `JET_AI_SEARCH_TEST_MYSQL8_HOST` | `127.0.0.1:13309`, `127.0.0.1:13307` |
 | `JET_AI_SEARCH_TEST_MARIADB_HOST` | `127.0.0.1:13308` |
+| `JET_AI_SEARCH_TEST_MARIADB_VECTOR` | Unset. Set to `1` when the main disposable database is MariaDB 11.8 or later. |
 | `WP_CORE_DIR`, `WP_TESTS_DIR` | `~/wp-tests-jet-ai-search/wordpress`, `~/wp-tests-jet-ai-search/develop/tests/phpunit` |
 | `JET_AI_SEARCH_TEST_STATE` | `~/wp-tests-jet-ai-search/servers` (server data and logs) |
 
 ## Layout
 
 - `unit/`: plugin code with `Fake_Wpdb`, which scripts server answers and records every query.
-- `integration/`: real MySQL 9 through `Mysql_Test_Case`. Each test uses its own table prefix (its own "site") and drops its tables afterwards. It does not extend `WP_UnitTestCase`, because that class wraps tests in transactions and turns `CREATE TABLE` into temporary tables.
+- `integration/`: real MySQL 9 or MariaDB 11.8. Each test uses its own table prefix and drops its tables afterwards. The test base bypasses the transaction and temporary table behavior of `WP_UnitTestCase` so other connections can observe commits and DDL.
 - `bin/race-worker.php`: second process for the concurrency tests.

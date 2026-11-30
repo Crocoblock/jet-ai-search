@@ -52,11 +52,12 @@ class Registry {
 	}
 
 	/**
-	 * Register adapters implemented by the plugin.
+	 * Register the built-in stock and native vector index adapters.
 	 */
 	private function register_default_adapters() {
 		$this->register( new Adapters\Mysql_Scan\Adapter() );
 		$this->register( new Adapters\Mysql_Vector\Adapter() );
+		$this->register( new Adapters\Mariadb_Vector\Adapter() );
 	}
 
 	/**

@@ -97,9 +97,12 @@ class Generations {
 	 * @return bool
 	 */
 	public function table_exists( $table ) {
-		return $table === $this->wpdb->get_var(
+		$found = $this->wpdb->get_var(
 			$this->wpdb->prepare( 'SHOW TABLES LIKE %s', $this->wpdb->esc_like( $table ) )
 		);
+
+		// Servers with lower_case_table_names report lower-cased names for a mixed-case prefix.
+		return is_string( $found ) && 0 === strcasecmp( $table, $found );
 	}
 
 	/**
@@ -158,7 +161,7 @@ class Generations {
 		$tables = $this->wpdb->get_col( $this->wpdb->prepare( 'SHOW TABLES LIKE %s', $this->wpdb->esc_like( $prefix ) . '%' ) );
 
 		foreach ( (array) $tables as $table ) {
-			if ( preg_match( '/^' . preg_quote( $prefix, '/' ) . '(\d+)$/', $table, $matches ) ) {
+			if ( preg_match( '/^' . preg_quote( $prefix, '/' ) . '(\d+)$/i', $table, $matches ) ) {
 				$numbers[] = (int) $matches[1];
 			}
 		}

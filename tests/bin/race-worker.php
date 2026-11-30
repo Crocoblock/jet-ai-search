@@ -2,7 +2,7 @@
 /**
  * Concurrency worker for ConcurrencyTest. Not a test; run by proc_open.
  *
- * Usage: race-worker.php <prefix> <mode> <post_id> <count> <seed> <start_at> [rounds]
+ * Usage: race-worker.php <prefix> <mode> <post_id> <count> <seed> <start_at|barrier> [rounds] [backend]
  *   mode replace:   replace <post_id> with Vectors::set(count, seed) at <start_at>; prints true or the error.
  *   mode alternate: from <start_at>, replace <post_id> alternately with the AC-18 sets B and A for <rounds>.
  */
@@ -16,12 +16,19 @@ ob_end_clean();
 
 use JET_AI_Search\Tests\Test_DB;
 use JET_AI_Search\Tests\Vectors;
-use JET_AI_Search\Vector_Index\Adapters\Mysql_Vector\Adapter;
+use JET_AI_Search\Vector_Index\Registry;
 
-$index = ( new Adapter( Test_DB::connect( $prefix ) ) )->create_index();
+$descriptor = ( new Registry() )->get( $argv[8] ?? 'mysql_vector' );
+$index = ( new $descriptor( Test_DB::connect( $prefix ) ) )->create_index();
 
-while ( microtime( true ) < (float) $start_at ) {
-	usleep( 500 );
+if ( 'barrier' === $start_at ) {
+	echo "READY\n";
+	fflush( STDOUT );
+	fgets( STDIN );
+} else {
+	while ( microtime( true ) < (float) $start_at ) {
+		usleep( 500 );
+	}
 }
 
 if ( 'replace' === $mode ) {
