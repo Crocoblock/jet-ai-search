@@ -12,6 +12,7 @@ if ( ! defined( 'WPINC' ) ) {
 class Data {
 
 	private $totals = [];
+	private $stats_error = null;
 	
 	public function get_stats() {
 
@@ -35,22 +36,31 @@ class Data {
 
 	public function count_fetched_posts( $post_type ) {
 
-		global $wpdb;
-
-		$table  = Plugin::instance()->db->table();
-
 		if ( empty( $this->totals ) ) {
-			$raw_data = (array) $wpdb->get_results( "SELECT DISTINCT `source`, `post_id` FROM {$table}", ARRAY_A );
-			foreach ( $raw_data as $row ) {
-				if ( ! isset( $this->totals[ $row['source'] ] ) ) {
-					$this->totals[ $row['source'] ] = 0;
-				}
-				$this->totals[ $row['source'] ]++;
+
+			$index  = Plugin::instance()->vector_index->resolve();
+			$totals = is_wp_error( $index ) ? $index : $index->count_indexed_posts_by_type();
+
+			if ( is_wp_error( $totals ) ) {
+				// Keep the stats page usable; the error is kept for diagnostics.
+				$this->stats_error = $totals;
+				$totals = [];
 			}
+
+			$this->totals = $totals;
 		}
 
 		return isset( $this->totals[ $post_type ] ) ? $this->totals[ $post_type ] : 0;
 
+	}
+
+	/**
+	 * Error raised while counting indexed posts, if any.
+	 *
+	 * @return \WP_Error|null
+	 */
+	public function get_stats_error() {
+		return $this->stats_error;
 	}
 
 	public function dispatch_clear( $request, $dispatcher ) {
@@ -63,7 +73,12 @@ class Data {
 			wp_send_json_error( 'Access denied' );
 		}
 
-		Plugin::instance()->db->truncate();
+		$index  = Plugin::instance()->vector_index->resolve();
+		$result = is_wp_error( $index ) ? $index : $index->clear();
+
+		if ( is_wp_error( $result ) ) {
+			wp_send_json_error( $result->get_error_message() );
+		}
 
 		wp_send_json_success();
 
@@ -76,7 +91,6 @@ class Data {
 		$GLOBALS['post'] = $post;
 		setup_postdata( $post );
 		$post_content = apply_filters( 'the_content', $post->post_content );
-		Plugin::instance()->db->delete( [ 'post_id' => $post->ID ] );
 
 		$all_fragmets = array_merge( $post_parser->get_post_fragments( 
 			$post->ID, 
@@ -123,32 +137,116 @@ class Data {
 
 	}
 
-	public function write_embeddings( $embeddings = [] ) {
-		
-		Plugin::instance()->db->create_table();
+	/**
+	 * Get embeddings for the given texts from the embedding provider.
+	 *
+	 * @param  string[] $inputs
+	 * @return array|\WP_Error List of numeric embeddings in input order.
+	 */
+	public function get_embeddings( array $inputs ) {
+
+		$inputs = array_values( $inputs );
+
+		if ( empty( $inputs ) ) {
+			return [];
+		}
 
 		$open_ai = new Open_AI( Plugin::instance()->settings->get( 'api_key' ) );
 
 		$result = $open_ai->request( 'embeddings', json_encode( [
 			'model' => 'text-embedding-ada-002',
-			'input' => array_map( function( $item ) {
-				return $item['fragment'];
-			}, $embeddings ),
+			'input' => 1 === count( $inputs ) ? $inputs[0] : $inputs,
 		] ) );
 
 		$error = $open_ai->get_error();
 
 		if ( $error ) {
-			throw new \Exception( 'Open AI API Error: ' . $error );
+			return new \WP_Error( 'jet_ai_search_embedding_error', 'Open AI API Error: ' . $error );
 		}
 
-		if ( ! empty( $result['data'] ) ) {
-			foreach ( $result['data'] as $index => $item ) {
-				$result_embeddings[] = $item['embedding'];
-				$embeddings[ $index ]['embedding'] = json_encode( $item['embedding'] );
-				Plugin::instance()->db->insert( $embeddings[ $index ] );
-			}
+		if ( empty( $result['data'] ) || count( $result['data'] ) !== count( $inputs ) ) {
+			return new \WP_Error( 'jet_ai_search_embedding_error', 'Open AI API Error: unexpected embeddings response.' );
 		}
+
+		$embeddings = [];
+
+		foreach ( $result['data'] as $position => $item ) {
+			$index = isset( $item['index'] ) ? absint( $item['index'] ) : $position;
+			$embeddings[ $index ] = $item['embedding'];
+		}
+
+		ksort( $embeddings );
+
+		return array_values( $embeddings );
+
+	}
+
+	/**
+	 * Embed fragments and replace the stored fragments of every post they belong to.
+	 *
+	 * @param  array $fragments Parsed fragments (see Post_Parser).
+	 * @param  int[] $post_ids  Posts whose index entries must be replaced, even with an empty set.
+	 * @throws \Exception On embedding or index failure.
+	 */
+	public function write_embeddings( $fragments = [], $post_ids = [] ) {
+
+		$fragments = array_values( $fragments );
+		$index     = Plugin::instance()->vector_index->resolve();
+
+		if ( is_wp_error( $index ) ) {
+			throw new \Exception( $index->get_error_message() );
+		}
+
+		$embeddings = $this->get_embeddings( array_map( function( $item ) {
+			return $item['fragment'];
+		}, $fragments ) );
+
+		if ( is_wp_error( $embeddings ) ) {
+			throw new \Exception( $embeddings->get_error_message() );
+		}
+
+		$by_post = array_fill_keys( array_map( 'absint', $post_ids ), [] );
+
+		foreach ( $fragments as $position => $fragment ) {
+			$fragment['embedding'] = $embeddings[ $position ];
+			$by_post[ absint( $fragment['post_id'] ) ][] = $fragment;
+		}
+
+		$errors = [];
+
+		foreach ( $by_post as $post_id => $post_fragments ) {
+
+			$result = $index->replace_post_fragments( $post_id, $post_fragments );
+
+			if ( is_wp_error( $result ) ) {
+				$errors[] = sprintf( 'Post #%d: %s', $post_id, $result->get_error_message() );
+			}
+
+		}
+
+		if ( ! empty( $errors ) ) {
+			throw new \Exception( implode( '; ', $errors ) );
+		}
+
+	}
+
+	/**
+	 * Parse, embed and store the given posts.
+	 *
+	 * @param  \WP_Post[] $posts
+	 * @throws \Exception On embedding or index failure.
+	 */
+	public function index_posts( $posts = [] ) {
+
+		$fragments = [];
+		$post_ids  = [];
+
+		foreach ( $posts as $post ) {
+			$post_ids[] = $post->ID;
+			$fragments  = array_merge( $fragments, $this->fetch_post( $post ) );
+		}
+
+		$this->write_embeddings( $fragments, $post_ids );
 
 	}
 
@@ -184,17 +282,9 @@ class Data {
 				'posts_per_page' => $per_chunk,
 			] );
 
-			$embeddings = [];
-			$done = $per_chunk * ( $chunk - 1 );
+			$done = $per_chunk * ( $chunk - 1 ) + count( $posts );
 
-			foreach ( $posts as $post ) {
-				
-				$post_fragments = $this->fetch_post( $post );
-				$embeddings = array_merge( $embeddings, $post_fragments );
-				$done++;
-			}
-
-			$this->write_embeddings( $embeddings );
+			$this->index_posts( $posts );
 
 			wp_send_json_success( [
 				'done'     => $done,
@@ -218,7 +308,7 @@ class Data {
 		global $wpdb;
 
 		if ( ! post_type_exists( $type ) ) {
-			return new stdClass();
+			return new \stdClass();
 		}
 
 		$cache_key = 'jet_ai_search_posts_count_' . $type;

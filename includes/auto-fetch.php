@@ -30,12 +30,21 @@ class Auto_Fetch {
 	}
 
 	public function fetch_post( $post_id, $post ) {
-		Plugin::instance()->data->write_embeddings( Plugin::instance()->data->fetch_post( $post ) );
+		try {
+			Plugin::instance()->data->index_posts( [ $post ] );
+		} catch ( \Exception $e ) {
+			// Keep saving the post; the previous index entries are preserved.
+			do_action( 'jet-ai-search/index-failed', $e->getMessage(), $post_id );
+		}
 	}
 
 	public function clear_auto_fetched( $post_id, $post ) {
 		if ( in_array( $post->post_type, $this->post_types ) ) {
-			Plugin::instance()->db->delete( [ 'post_id' => $post_id ] );
+			$index = Plugin::instance()->vector_index->resolve();
+
+			if ( ! is_wp_error( $index ) ) {
+				$index->delete_post( $post_id );
+			}
 		}
 	}
 

@@ -7,9 +7,26 @@ if ( ! defined( 'WPINC' ) ) {
 }
 
 /**
- * Handle search
+ * Handle search (SEARCH-001).
+ *
+ * Decides when semantic search applies, embeds the query and asks the active
+ * vector index strategy for ranked posts. WordPress loads and renders them.
  */
 class Handle_Search {
+
+	/**
+	 * Query the semantic ranking is applied to.
+	 *
+	 * @var \WP_Query|null
+	 */
+	private $ranked_query = null;
+
+	/**
+	 * Latest operational error, for operators.
+	 *
+	 * @var \WP_Error|null
+	 */
+	private $last_error = null;
 
 	public function __construct() {
 		add_filter( 'jet-search/ajax-search/query-args', [ $this, 'add_ai_trigger' ] );
@@ -47,15 +64,39 @@ class Handle_Search {
 
 		$result_ids = $this->get_results( $search, $post_type );
 
-		if ( ! empty( $result_ids ) ) {
-			$query->set( 'post__in', $result_ids );
-			$query->set( 'orderby', 'post__in' );
-			add_filter( 'posts_search', [ $this, 'clear_search_sql' ] );
+		if ( empty( $result_ids ) ) {
+			return;
 		}
+
+		// Preserve an existing inclusion restriction on the original query.
+		$existing_in = array_filter( array_map( 'absint', (array) $query->get( 'post__in' ) ) );
+
+		if ( ! empty( $existing_in ) ) {
+			$result_ids = array_values( array_intersect( $result_ids, $existing_in ) );
+		}
+
+		if ( empty( $result_ids ) ) {
+			return;
+		}
+
+		$query->set( 'post__in', $result_ids );
+		$query->set( 'orderby', 'post__in' );
+
+		$this->ranked_query = $query;
+		add_filter( 'posts_search', [ $this, 'replace_search_sql' ], 10, 2 );
 
 	}
 
+	/**
+	 * Get ranked post IDs for the search string.
+	 *
+	 * @param  string         $search
+	 * @param  string[]|false $sources Post types filter.
+	 * @return int[]|false False when semantic search can't be used, so keyword search stays in effect.
+	 */
 	public function get_results( $search = '', $sources = false ) {
+
+		$this->last_error = null;
 
 		if ( ! Plugin::instance()->settings->get( 'api_key' ) ) {
 			return false;
@@ -65,107 +106,89 @@ class Handle_Search {
 			return false;
 		}
 
-		$table = Plugin::instance()->db->table();
-		$where = '';
+		$index = Plugin::instance()->vector_index->resolve();
 
-		if ( ! empty( $sources ) ) {
-			$sources_str = [];
-			foreach ( $sources as $source ) {
-				$sources_str[] = "'$source'";
-			}
-
-			$sources_str = implode( ', ', $sources_str );
-
-			$where .= "WHERE `source` IN ($sources_str)";
-
+		if ( is_wp_error( $index ) ) {
+			return $this->fail( $index );
 		}
 
-		$embeddings = Plugin::instance()->db->wpdb()->get_results(
-			"SELECT ID, post_id, embedding FROM $table $where"
-		);
+		$embeddings = Plugin::instance()->data->get_embeddings( [ $search ] );
 
-		$open_ai = new Open_AI( Plugin::instance()->settings->get( 'api_key' ) );
+		if ( is_wp_error( $embeddings ) ) {
+			return $this->fail( $embeddings );
+		}
 
-		$query_result = $open_ai->request( 'embeddings', json_encode( [
-			'model' => 'text-embedding-ada-002',
-			'input' => $search,
-		] ) );
+		$hits = $index->search( $embeddings[0], [
+			'post_types' => ! empty( $sources ) ? (array) $sources : [],
+			'threshold'  => floatval( Plugin::instance()->settings->get( 'strictness' ) ),
+			'limit'      => absint( Plugin::instance()->settings->get( 'limit' ) ),
+		] );
 
-		if ( empty( $query_result['data'] ) ) {
+		if ( is_wp_error( $hits ) ) {
+			return $this->fail( $hits );
+		}
+
+		if ( empty( $hits ) ) {
 			return false;
 		}
 
-		$query_embedding = $query_result['data'][0]['embedding'];
-		$search_results  = [];
-		$strictness      = floatval( Plugin::instance()->settings->get( 'strictness' ) );
-
-		for ( $i = 0; $i < count( $embeddings ); $i++ ) {
-
-			$similarity = $this->similarity( json_decode( $embeddings[ $i ]->embedding ), $query_embedding );
-
-			if ( $strictness > $similarity ) {
-				// store the simliarty and index in an array and sort by the similarity
-				$search_results[] = [
-					'similarity' => $similarity,
-					'index' => $i,
-				];
-			}
-
-		}
-
-		usort( $search_results, function ( $a, $b ) {
-			return $a['similarity'] <=> $b['similarity'];
-		} );
-
-		$result_ids = [];
-		$limit      = Plugin::instance()->settings->get( 'limit' );
-
-		for ( $i = 0; $i < count( $search_results ); $i++ ) {
-
-			$item = $embeddings[ $search_results[ $i ]['index'] ];
-
-			if ( ! in_array( $item->post_id, $result_ids ) ) {
-				$result_ids[] = $item->post_id;
-			}
-
-			if ( $limit === count( $result_ids ) ) {
-				break;
-			}
-		}
-
-		return $result_ids;
+		return array_map( function( $hit ) {
+			return $hit['post_id'];
+		}, $hits );
 
 	}
 
-	public function clear_search_sql( $sql ) {
-		remove_filter( 'posts_search', [ $this, 'clear_search_sql' ] );
+	/**
+	 * Latest search error, if any.
+	 *
+	 * @return \WP_Error|null
+	 */
+	public function get_last_error() {
+		return $this->last_error;
+	}
+
+	/**
+	 * Store diagnostics and fall back to keyword search.
+	 *
+	 * @param  \WP_Error $error
+	 * @return false
+	 */
+	private function fail( $error ) {
+
+		$this->last_error = $error;
+
+		/**
+		 * Fires when semantic search fails and the original keyword search stays in effect.
+		 */
+		do_action( 'jet-ai-search/search-failed', $error );
+
+		return false;
+
+	}
+
+	/**
+	 * Drop the keyword search clause for the ranked query only, keeping the
+	 * password restriction WordPress adds for anonymous users.
+	 *
+	 * @param  string    $sql
+	 * @param  \WP_Query $query
+	 * @return string
+	 */
+	public function replace_search_sql( $sql, $query ) {
+
+		if ( $query !== $this->ranked_query ) {
+			return $sql;
+		}
+
+		remove_filter( 'posts_search', [ $this, 'replace_search_sql' ], 10 );
+		$this->ranked_query = null;
+
+		if ( ! is_user_logged_in() ) {
+			global $wpdb;
+			return " AND ({$wpdb->posts}.post_password = '') ";
+		}
+
 		return '';
-	}
-
-	public function similarity( $u, $v ) {
-
-		/*$dotProduct = 0;
-		$uLength = 0;
-		$vLength = 0;
-
-		for ( $i = 0; $i < count($u); $i++ ) {
-			$dotProduct += $u[$i] * $v[$i];
-			$uLength += $u[$i] * $u[$i];
-			$vLength += $v[$i] * $v[$i];
-		}
-
-		$uLength = sqrt($uLength);
-		$vLength = sqrt($vLength);
-
-		return $dotProduct / ($uLength * $vLength);*/
-
-		return array_sum(
-			array_map(
-				function($x, $y) {
-					return abs($x - $y) ** 2;
-				}, $u, $v
-			)
-		) ** ( 1/2 );
 
 	}
 

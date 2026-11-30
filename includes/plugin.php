@@ -9,6 +9,7 @@ if ( ! defined( 'WPINC' ) ) {
 /**
  * @property $settings JET_AI_Search\Settings
  * @property $admin_page JET_AI_Search\Admin_Page
+ * @property $vector_index JET_AI_Search\Vector_Index\Registry
  *
  * Main file
  */
@@ -30,7 +31,7 @@ class Plugin {
 	public $settings;
 	public $admin_page;
 	public $data;
-	public $db;
+	public $vector_index;
 	public $dispatcher;
 	public $search_handler;
 
@@ -41,7 +42,7 @@ class Plugin {
 
 		$this->register_autoloader();
 		
-		$this->db             = new DB();
+		$this->vector_index   = new Vector_Index\Registry();
 		$this->admin_page     = new Admin_Page();
 		$this->settings       = new Settings();
 		$this->data           = new Data();
