@@ -22,7 +22,7 @@ class Handle_Search {
 	}
 
 	public function handle_search( $query ) {
-		
+
 		if ( ! $query->is_search() ) {
 			return;
 		}
@@ -31,7 +31,7 @@ class Handle_Search {
 		if ( 'none' === Plugin::instance()->settings->get( 'mode' ) && ! $query->get( 'is_ai' ) ) {
 			return;
 		}
-		
+
 		// Allowed only by request and there is no `is_ai` paramter in the request
 		if ( 'by_request' === Plugin::instance()->settings->get( 'mode' ) && ! isset( $_REQUEST['is_ai'] ) ) {
 			return;
@@ -64,7 +64,7 @@ class Handle_Search {
 		if ( ! $search ) {
 			return false;
 		}
-		
+
 		$table = Plugin::instance()->db->table();
 		$where = '';
 
@@ -80,7 +80,7 @@ class Handle_Search {
 
 		}
 
-		$embeddings = Plugin::instance()->db->wpdb()->get_results( 
+		$embeddings = Plugin::instance()->db->wpdb()->get_results(
 			"SELECT ID, post_id, embedding FROM $table $where"
 		);
 
@@ -143,7 +143,7 @@ class Handle_Search {
 	}
 
 	public function similarity( $u, $v ) {
-		
+
 		/*$dotProduct = 0;
 		$uLength = 0;
 		$vLength = 0;
@@ -153,12 +153,12 @@ class Handle_Search {
 			$uLength += $u[$i] * $u[$i];
 			$vLength += $v[$i] * $v[$i];
 		}
-		
+
 		$uLength = sqrt($uLength);
 		$vLength = sqrt($vLength);
 
 		return $dotProduct / ($uLength * $vLength);*/
-		
+
 		return array_sum(
 			array_map(
 				function($x, $y) {
