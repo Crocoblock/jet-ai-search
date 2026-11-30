@@ -23,7 +23,7 @@ class ReadinessTest extends TestCase {
 		$db->on( '/jet_ai_vec_meta/', [ [
 				'generation'     => '3',
 				'schema_version' => '1',
-				'model'          => 'text-embedding-ada-002',
+				'model'          => 'text-embedding-3-small',
 				'dimension'      => '1536',
 				'state'          => $state,
 			] ] )

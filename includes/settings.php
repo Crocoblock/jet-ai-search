@@ -7,17 +7,20 @@ if ( ! defined( 'WPINC' ) ) {
 }
 
 /**
- * Settings manager
+ * Loads and saves the site's AI search settings and owns their defaults.
  */
 class Settings {
+
+	const DEFAULT_STRICTNESS = 0.7;
+	const DEFAULT_LIMIT = 10;
 
 	private $settings = [];
 
 	private $defaults = [
 		'api_key'    => '',
 		'mode'       => 'all',
-		'strictness' => 0.7,
-		'limit'      => 10,
+		'strictness' => self::DEFAULT_STRICTNESS,
+		'limit'      => self::DEFAULT_LIMIT,
 		'auto_fetch' => [],
 	];
 

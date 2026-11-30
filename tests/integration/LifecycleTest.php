@@ -55,7 +55,7 @@ class LifecycleTest extends Mysql_Test_Case {
 		$this->assertMatchesRegularExpression( '/`embedding` vector\(1536\) NOT NULL/i', $create );
 
 		$meta = $this->metadata()[ $target ];
-		$this->assertSame( [ '1', 'text-embedding-ada-002', '1536', 'staging' ], [ $meta['schema_version'], $meta['model'], $meta['dimension'], $meta['state'] ] );
+		$this->assertSame( [ '1', 'text-embedding-3-small', '1536', 'staging' ], [ $meta['schema_version'], $meta['model'], $meta['dimension'], $meta['state'] ] );
 		$this->assertSame( '0', $this->db->get_var( "SELECT COUNT(*) FROM `$table`" ) );
 		$this->assertSame( $source, $this->source_state() );
 

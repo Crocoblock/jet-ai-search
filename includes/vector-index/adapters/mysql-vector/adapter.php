@@ -239,10 +239,21 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	}
 
 	/**
-	 * Forget the saved capability record, so the next resolution detects it again.
+	 * Record that native ranking failed on this server. The DISTANCE() probe can still pass
+	 * when the ranking statement fails, so resolutions keep PHP ranking until the server
+	 * version changes or prepare_target() detects the capability again.
+	 *
+	 * @return array The saved record.
 	 */
-	public function forget_capabilities() {
-		delete_option( self::CAPABILITIES_OPTION );
+	public function disable_native_ranking() {
+		$capabilities = [
+			'server_version' => (string) $this->wpdb()->db_server_info(),
+			'distance'       => false,
+			'ranking_failed' => true,
+			'checked_at'     => time(),
+		];
+		update_option( self::CAPABILITIES_OPTION, $capabilities, true );
+		return $capabilities;
 	}
 
 	/**

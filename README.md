@@ -26,6 +26,10 @@ Enable required post types for auto-fetch. Auto fetch is required to plugin auto
 
 ## Advanced Usage
 
+### MySQL native vector search
+
+When the MySQL native vector backend is active, AI Search ranks posts by the closest indexed fragment in the live generation. Servers with `DISTANCE()` can rank in SQL, with exact verification when scores are close. MySQL Community ranks in PHP. WordPress keeps its keyword results when semantic retrieval fails or produces no usable post IDs. [Native retrieval contract](specs/SEARCH-003.md)
+
 ### Allow to search by custom field values
 
 Next code snippet allow you to add value from meta field to parsed content fragments. Using this you can run AI search by selected custom field values, not only posts content/excerpt.

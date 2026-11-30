@@ -39,4 +39,6 @@ require __DIR__ . '/includes/class-test-db.php';
 require __DIR__ . '/includes/class-vectors.php';
 require __DIR__ . '/includes/class-fake-wpdb.php';
 require __DIR__ . '/includes/class-failing-wpdb.php';
+require __DIR__ . '/includes/class-search-wpdb.php';
+require __DIR__ . '/includes/class-search-fixtures.php';
 require __DIR__ . '/includes/class-mysql-test-case.php';

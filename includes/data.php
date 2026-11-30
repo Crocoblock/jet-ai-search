@@ -15,7 +15,7 @@ class Data {
 	 * Embedding model used for indexed fragments and search queries.
 	 * Stored vectors are only comparable with query vectors from the same model.
 	 */
-	const EMBEDDING_MODEL = 'text-embedding-ada-002';
+	const EMBEDDING_MODEL = 'text-embedding-3-small';
 
 	/**
 	 * Number of dimensions EMBEDDING_MODEL returns.

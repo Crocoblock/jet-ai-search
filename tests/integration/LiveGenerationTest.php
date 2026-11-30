@@ -3,6 +3,7 @@ namespace JET_AI_Search\Tests\Integration;
 
 use JET_AI_Search\Tests\Test_DB;
 use JET_AI_Search\Tests\Mysql_Test_Case;
+use JET_AI_Search\Tests\Search_Fixtures;
 use JET_AI_Search\Tests\Vectors;
 use JET_AI_Search\Vector_Index\Registry;
 
@@ -16,9 +17,10 @@ class LiveGenerationTest extends Mysql_Test_Case {
 	 */
 	public function breakages() {
 		return [
+			'missing metadata'    => [ 'metadata', 'metadata' ],
 			'table dropped'      => [ 'drop', 'missing' ],
 			'schema version 2'   => [ 'schema_version = 2', 'schema' ],
-			'different model'    => [ "model = 'text-embedding-3-small'", 'model' ],
+			'different model'    => [ "model = 'text-embedding-ada-002'", 'model' ],
 			'different dimension' => [ 'dimension = 768', 'dimension' ],
 		];
 	}
@@ -39,6 +41,8 @@ class LiveGenerationTest extends Mysql_Test_Case {
 
 		if ( 'drop' === $change ) {
 			$this->db->query( 'DROP TABLE `' . $this->generation_table( $live ) . '`' );
+		} elseif ( 'metadata' === $change ) {
+			$this->db->query( "DELETE FROM `{$this->prefix}jet_ai_vec_meta`" );
 		} else {
 			$this->db->query( "UPDATE `{$this->prefix}jet_ai_vec_meta` SET $change WHERE generation = $live" );
 		}
@@ -62,6 +66,9 @@ class LiveGenerationTest extends Mysql_Test_Case {
 			self::assertSafeMessage( $result->get_error_message() );
 		}
 
+		$search = Search_Fixtures::registry( $this->db )->resolve()->search( Search_Fixtures::vector() );
+		$this->assertWPError( $search, 'AC-11: search must report the unusable live generation' );
+		self::assertSafeMessage( $search->get_error_message() );
 		$this->assertSame( $tables, Test_DB::tables( $this->db, $this->prefix ), 'No table may be created' );
 
 	}

@@ -35,7 +35,25 @@ tests/bin/test-servers.sh stop
 
 The servers ignore any global `my.cnf` (`--no-defaults`).
 
-`DISTANCE()` exists only on MySQL HeatWave and MySQL AI. MySQL Community therefore exercises the "no `DISTANCE()`" path, and unit tests cover the other path with scripted answers.
+`DISTANCE()` exists only on MySQL HeatWave and MySQL AI. The Community suite exercises the PHP path and runs the ranking SQL with controlled native scores to verify the query's behavior. Unit tests also check prepared inputs, routing, and the PHP fallback after a failed ranking statement.
+
+## Native retrieval verification
+
+Use the following commands with the disposable Community servers running.
+
+```sh
+vendor/bin/phpunit --filter 'NativeVector(Search|Retrieval)Test|WordPressNativeSearchTest|CapabilityTest|LiveGenerationTest'
+vendor/bin/phpunit --group slow --filter NativeVectorSearchBenchmarkTest
+```
+
+To verify real native scoring, set the main test database variables to an isolated MySQL AI or HeatWave server with a dedicated database name ending in `_tests`. The bootstrap installs WordPress and creates and drops tables there. Keep the test WordPress checkout separate from any installed site, and use a database instance reserved for this suite. Set `JET_AI_SEARCH_TEST_NATIVE_DISTANCE=1` and run the following commands.
+
+```sh
+vendor/bin/phpunit --filter 'NativeVectorRetrievalTest|WordPressNativeSearchTest|LiveGenerationTest'
+vendor/bin/phpunit --group slow --filter NativeVectorSearchBenchmarkTest
+```
+
+The benchmark verifies ten ranked hits on every call and prints the server version, path, fragment count, p50 and p95 in milliseconds, and total fragment pages fetched during timing. It uses the same deterministic 1,536-dimensional corpus on either edition, with eleven qualifying posts and dense filler fragments. It cycles through four precomputed queries and measures 20 calls per size after warmup. It times retrieval only and uses nearest-rank percentiles.
 
 ## Environment variables
 

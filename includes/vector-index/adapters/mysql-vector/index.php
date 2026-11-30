@@ -1,6 +1,8 @@
 <?php
 namespace JET_AI_Search\Vector_Index\Adapters\Mysql_Vector;
 
+use JET_AI_Search\Settings;
+use JET_AI_Search\Vector_Index\Adapters\Mysql_Scan\Index as Scan_Index;
 use JET_AI_Search\Vector_Index\Index_Interface;
 
 // If this file is called directly, abort.
@@ -9,7 +11,7 @@ if ( ! defined( 'WPINC' ) ) {
 }
 
 /**
- * MySQL 9 native vector storage for one generation (STORE-003).
+ * MySQL 9 native vector storage and exact retrieval for one generation.
  *
  * Rows are keyed by (post_id, ordinal) and hold the embedding as VECTOR(D), written and read
  * as hexadecimal little-endian float32 bytes (exact, ASCII-only SQL). Every value is bound
@@ -27,6 +29,11 @@ class Index implements Index_Interface {
 	 * Rows removed per statement by clear(), to keep each statement small.
 	 */
 	const CLEAR_BATCH = 1000;
+
+	/**
+	 * Maximum number of fragment rows fetched by one search read.
+	 */
+	const SEARCH_BATCH = 500;
 
 	/**
 	 * @var \wpdb
@@ -328,10 +335,11 @@ class Index implements Index_Interface {
 	}
 
 	/**
-	 * Candidate retrieval is specified in SEARCH-003 and not implemented yet. The error makes
-	 * search fall back to keyword search (SEARCH-001).
-	 *
 	 * {@inheritdoc}
+	 *
+	 * Searches the bound live or staging generation in one read-only snapshot.
+	 * If the native ranking statement fails, the search is ranked in PHP in a new snapshot
+	 * and native ranking is turned off for this server version.
 	 */
 	public function search( array $embedding, array $options = [] ) {
 
@@ -339,12 +347,197 @@ class Index implements Index_Interface {
 			return $this->unavailable;
 		}
 
+		if ( count( $embedding ) !== (int) $this->generation['dimension'] ) {
+			return $this->invalid_query();
+		}
+		foreach ( $embedding as $value ) {
+			if ( ( ! is_int( $value ) && ! is_float( $value ) ) || ! is_finite( $value ) || abs( $value ) > self::FLOAT32_MAX ) {
+				return $this->invalid_query();
+			}
+		}
+
+		$query_bytes = pack( 'g*', ...array_values( $embedding ) );
+		$embedding   = array_values( unpack( 'g*', $query_bytes ) );
+		$types       = array_values( array_diff( array_filter( (array) ( $options['post_types'] ?? [] ), 'is_string' ), [ 'any' ] ) );
+		$threshold   = (float) ( $options['threshold'] ?? Settings::DEFAULT_STRICTNESS );
+		$limit       = (int) ( $options['limit'] ?? Settings::DEFAULT_LIMIT );
+		$filter      = $types ? ' AND source IN (' . implode( ', ', array_fill( 0, count( $types ), '%s' ) ) . ')' : '';
+		$wpdb        = $this->wpdb;
+		$suppressed  = $wpdb->suppress_errors( true );
+		$message     = __( 'Could not search the vector index.', 'jet-ai-search' );
+		$open        = false;
+		$disable     = false;
+
+		try {
+			$connection = $this->begin_snapshot( $message );
+			if ( is_wp_error( $connection ) ) {
+				return $connection;
+			}
+			$open = true;
+
+			$hits = null;
+			if ( true === ( $this->capabilities['distance'] ?? false ) ) {
+				$sql = Sql_Search::prepare( $wpdb, $this->table(), $filter, $types, $embedding, $query_bytes, $threshold, $limit );
+				if ( false === $wpdb->query( $sql ) ) {
+					// Rank this search in PHP instead. The failed statement may have ended the
+					// transaction or the connection, so the PHP scan gets a snapshot of its own.
+					$disable = true;
+					$open    = false;
+					$wpdb->query( 'ROLLBACK' );
+					$connection = $this->begin_snapshot( $message );
+					if ( is_wp_error( $connection ) ) {
+						return $connection;
+					}
+					$open = true;
+				} elseif ( $connection !== $wpdb->dbh ) {
+					return $this->storage_error( $message );
+				} else {
+					$ranked = $wpdb->last_result;
+					$status = $ranked[0]->status ?? null;
+					if ( 'corrupt' === $status ) {
+						return $this->corrupt_search_data();
+					}
+					if ( 'verify' !== $status ) {
+						$hits = array_map( static function ( $row ) {
+							return [ 'post_id' => (int) $row->post_id, 'distance' => (float) $row->distance ];
+						}, $ranked );
+					}
+					unset( $ranked );
+				}
+			}
+
+			if ( null === $hits ) {
+				$hits = $this->search_fragments( $embedding, $filter, $types, $threshold, $limit, $connection );
+				if ( is_wp_error( $hits ) ) {
+					return $hits;
+				}
+			}
+			if ( false === $wpdb->query( 'COMMIT' ) || $connection !== $wpdb->dbh ) {
+				return $this->storage_error( $message );
+			}
+			$open = false;
+			return $hits;
+		} finally {
+			if ( $open ) {
+				$wpdb->query( 'ROLLBACK' );
+			}
+			if ( $disable ) {
+				( new Adapter( $wpdb ) )->disable_native_ranking();
+			}
+			$wpdb->suppress_errors( $suppressed );
+		}
+
+	}
+
+	/**
+	 * Start the read-only snapshot that every read of one search uses.
+	 *
+	 * @param string $message Display-safe failure message.
+	 * @return mixed|\WP_Error The wpdb handle that owns the snapshot, or the failure.
+	 */
+	private function begin_snapshot( $message ) {
+
+		$wpdb = $this->wpdb;
+
+		// The one-shot SET refuses an existing transaction without committing its work.
+		if ( false === $wpdb->query( 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ' ) ) {
+			return $this->storage_error( $message );
+		}
+		$connection = $wpdb->dbh;
+		if ( false === $wpdb->query( 'START TRANSACTION READ ONLY, WITH CONSISTENT SNAPSHOT' ) ) {
+			return $this->storage_error( $message );
+		}
+		if ( $connection !== $wpdb->dbh ) {
+			$error = $this->storage_error( $message );
+			$wpdb->query( 'ROLLBACK' );
+			return $error;
+		}
+
+		return $connection;
+	}
+
+	/**
+	 * Score eligible fragments in the caller's snapshot, retaining a single page.
+	 *
+	 * @param float[] $query Rounded query coordinates.
+	 * @param string $filter Optional source predicate containing placeholders.
+	 * @param string[] $types Values for the source predicate.
+	 * @param float $threshold Exclusive cutoff.
+	 * @param int $limit Distinct-post result cap, or zero for unlimited.
+	 * @param mixed $connection The wpdb handle that owns the read snapshot.
+	 * @return array|\WP_Error Ranked hits or the first read or decoding failure.
+	 */
+	private function search_fragments( array $query, $filter, array $types, $threshold, $limit, $connection ) {
+
+		$wpdb = $this->wpdb;
+		$table = $this->table();
+		$post_id = 0;
+		$ordinal = -1;
+		$best = [];
+
+		do {
+			$sql = $wpdb->prepare(
+				"SELECT post_id, ordinal, HEX(embedding) AS embedding FROM `$table`
+				WHERE (post_id > %d OR (post_id = %d AND ordinal > %d))$filter
+				ORDER BY post_id, ordinal LIMIT %d",
+				array_merge( [ $post_id, $post_id, $ordinal ], $types, [ self::SEARCH_BATCH ] )
+			);
+			if ( false === $wpdb->query( $sql ) || $connection !== $wpdb->dbh ) {
+				return $this->storage_error( __( 'Could not read fragments for vector search.', 'jet-ai-search' ) );
+			}
+			$rows = $wpdb->last_result;
+
+			foreach ( $rows as $row ) {
+				$post_id = (int) $row->post_id;
+				$ordinal = (int) $row->ordinal;
+				$vector = $this->decode( $row->embedding );
+				if ( null === $vector ) {
+					return $this->corrupt_search_data();
+				}
+				$distance = Scan_Index::distance( $vector, $query );
+				if ( $distance < $threshold && ( ! isset( $best[ $post_id ] ) || $distance < $best[ $post_id ] ) ) {
+					$best[ $post_id ] = $distance;
+				}
+			}
+
+			$count = count( $rows );
+			unset( $rows, $row, $vector );
+		} while ( self::SEARCH_BATCH === $count );
+
+		$ids = array_keys( $best );
+		usort( $ids, static function ( $a, $b ) use ( $best ) {
+			return ( $best[ $a ] <=> $best[ $b ] ) ?: ( $a <=> $b );
+		} );
+		$hits = [];
+		foreach ( $ids as $id ) {
+			$hits[] = [ 'post_id' => $id, 'distance' => $best[ $id ] ];
+			if ( $limit === count( $hits ) ) {
+				break;
+			}
+		}
+		return $hits;
+	}
+
+	/**
+	 * @return \WP_Error Display-safe error for an invalid query vector.
+	 */
+	private function invalid_query() {
 		return new \WP_Error(
-			'jet_ai_search_vector_search_unavailable',
-			__( 'Semantic search is not available for this vector index yet.', 'jet-ai-search' ),
+			'jet_ai_search_vector_invalid_query',
+			__( 'The query embedding is not valid for this vector index.', 'jet-ai-search' ),
 			$this->error_data()
 		);
+	}
 
+	/**
+	 * @return \WP_Error Display-safe error for an invalid eligible fragment.
+	 */
+	private function corrupt_search_data() {
+		return new \WP_Error(
+			'jet_ai_search_vector_corrupt',
+			__( 'The vector index contains an invalid embedding.', 'jet-ai-search' ),
+			$this->error_data()
+		);
 	}
 
 	/**

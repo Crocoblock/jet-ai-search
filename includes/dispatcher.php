@@ -121,7 +121,7 @@ class Dispatcher {
 		$query_embedding = [];
 
 		$query_result = $open_ai->request( 'embeddings', json_encode( [
-			'model' => 'text-embedding-ada-002',
+			'model' => Data::EMBEDDING_MODEL,
 			'input' => $search_query,
 		] ) );
 
