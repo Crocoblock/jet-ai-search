@@ -2,16 +2,16 @@
 namespace JET_AI_Search\Tests\Integration;
 
 use JET_AI_Search\Plugin;
+use JET_AI_Search\Tests\Failing_Wpdb;
 use JET_AI_Search\Tests\Test_DB;
-use JET_AI_Search\Tests\Test_Env;
-use JET_AI_Search\Tests\Tidb_Test_Case;
+use JET_AI_Search\Tests\Mysql_Test_Case;
 use JET_AI_Search\Tests\Vectors;
 use JET_AI_Search\Vector_Index\Adapters\Mysql_Scan;
 
 /**
  * AC-05 prepare, AC-06 readiness, AC-07 failed provisioning, AC-08 activation, AC-22 old generations.
  */
-class LifecycleTest extends Tidb_Test_Case {
+class LifecycleTest extends Mysql_Test_Case {
 
 	/**
 	 * @var Mysql_Scan\Index Source backend on the WordPress test site.
@@ -53,11 +53,6 @@ class LifecycleTest extends Tidb_Test_Case {
 		$create = $this->db->get_row( "SHOW CREATE TABLE `$table`", ARRAY_N )[1];
 
 		$this->assertMatchesRegularExpression( '/`embedding` vector\(1536\) NOT NULL/i', $create );
-		$this->assertMatchesRegularExpression( '/VECTOR INDEX .*VEC_L2_DISTANCE\(`embedding`\)/i', $create );
-		$this->assertSame( '1', $this->db->get_var( $this->db->prepare(
-			'SELECT REPLICA_COUNT FROM INFORMATION_SCHEMA.TIFLASH_REPLICA WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s',
-			$table
-		) ) );
 
 		$meta = $this->metadata()[ $target ];
 		$this->assertSame( [ '1', 'text-embedding-ada-002', '1536', 'staging' ], [ $meta['schema_version'], $meta['model'], $meta['dimension'], $meta['state'] ] );
@@ -66,73 +61,59 @@ class LifecycleTest extends Tidb_Test_Case {
 
 	}
 
-	public function test_ac06_readiness_pending_then_ready_empty_and_with_rows_then_failed_when_dropped() {
+	public function test_ac06_readiness_ready_empty_and_with_rows_then_failed_when_dropped() {
 
 		$adapter = $this->adapter();
 		$target  = $adapter->prepare_target();
 
-		$first = $adapter->get_target_status( $target );
-		$this->assertContains( $first['status'], [ 'pending', 'ready' ] );
-		if ( 'pending' === $first['status'] ) {
-			$this->assertNotSame( '', $first['progress'] );
-		}
+		$this->assertSame( 'ready', $adapter->get_target_status( $target )['status'] );
 
-		// Empty generation.
-		$this->wait_ready( $adapter, $target );
-
-		// 1,000 fragments right after the bulk write: ready must not wait for the build to finish.
 		$index = $adapter->get_target_index( $target );
 		for ( $post = 1; $post <= 250; $post++ ) {
 			$this->assertTrue( $index->replace_post_fragments( $post, Vectors::set( $post, 'post', 4, $post * 10 ) ) );
 		}
-		$this->wait_ready( $adapter, $target, 120 );
+		$this->assertSame( 'ready', $adapter->get_target_status( $target )['status'] );
 
 		// Dropped table: failed, with a safe reason.
 		$this->db->query( 'DROP TABLE `' . $this->generation_table( $target ) . '`' );
-		$status = $adapter->get_target_status( $target );
-		$this->assertSame( 'failed', $status['status'] );
-		self::assertSafeMessage( $status['reason'] );
+		for ( $i = 0; $i < 3; $i++ ) {
+			$status = $adapter->get_target_status( $target );
+			$this->assertSame( 'failed', $status['status'] );
+			self::assertSafeMessage( $status['reason'] );
+		}
 
 	}
 
 	public function test_ac07_failed_provisioning_keeps_the_current_selection() {
 
-		$env  = Test_Env::main();
-		$user = 'jas_prov';
+		$source  = $this->source_state();
+		$db      = Test_DB::connect( $this->prefix, null, Failing_Wpdb::class );
+		$adapter = $this->adapter( $db );
 
-		$this->db->query( "DROP USER IF EXISTS '$user'@'%'" );
-		$this->db->query( "CREATE USER '$user'@'%' IDENTIFIED BY 'jas_pw'" );
-		$this->db->query( "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER ON `{$env['name']}`.* TO '$user'@'%'" );
+		$db->fail_on( '/^\s*CREATE TABLE `\w+jet_ai_vec_g\d+`/' );
+		$failed = $adapter->prepare_target();
 
-		try {
-			$source  = $this->source_state();
-			$db      = Test_DB::connect( $this->prefix, array_merge( $env, [ 'user' => $user, 'password' => 'jas_pw' ] ) );
-			$adapter = $this->adapter( $db );
+		$this->assertWPError( $failed );
+		self::assertSafeMessage( $failed->get_error_message() );
+		$this->assertNotEmpty( $failed->get_error_data()['db_error'] ?? '' );
+		$this->assertSame( $source, $this->source_state() );
 
-			$failed = $adapter->prepare_target();
-			$this->assertWPError( $failed );
-			self::assertSafeMessage( $failed->get_error_message() );
-			$this->assertSame( $source, $this->source_state() );
+		$generation = (int) $failed->get_error_data()['generation'];
+		$this->assertGreaterThan( 0, $generation );
+		$this->assertSame( 'failed', $this->metadata()[ $generation ]['state'] );
+		$this->assertWPError( $adapter->activate_target( $generation ), 'A failed generation can never be activated' );
 
-			$data = $failed->get_error_data();
-			$this->assertArrayHasKey( 'generation', $data );
-			$this->assertWPError( $adapter->activate_target( (int) $data['generation'] ), 'A failed generation can never be activated' );
-
-			$this->db->query( "GRANT INDEX ON `{$env['name']}`.* TO '$user'@'%'" );
-
-			$target = $adapter->prepare_target();
-			$this->assertIsInt( $target );
-			$this->assertNotSame( (int) $data['generation'], $target );
-			$this->assertSame( 'staging', $this->metadata()[ $target ]['state'] );
-			$this->assertSame( '0', $this->db->get_var( 'SELECT COUNT(*) FROM `' . $this->generation_table( $target ) . '`' ) );
-			$this->assertWPError( $adapter->activate_target( (int) $data['generation'] ) );
-		} finally {
-			$this->db->query( "DROP USER IF EXISTS '$user'@'%'" );
-		}
+		$target = $adapter->prepare_target();
+		$this->assertIsInt( $target );
+		$this->assertNotSame( $generation, $target );
+		$this->assertSame( 'staging', $this->metadata()[ $target ]['state'] );
+		$this->assertSame( '0', $this->db->get_var( 'SELECT COUNT(*) FROM `' . $this->generation_table( $target ) . '`' ) );
+		$this->assertWPError( $adapter->activate_target( $generation ) );
+		$this->assertSame( $source, $this->source_state() );
 
 	}
 
-	public function test_ac08_activation_requires_ready_and_retires_the_previous_live() {
+	public function test_ac08_activation_requires_the_latest_ready_target_and_retires_the_previous_live() {
 
 		$adapter  = $this->adapter();
 		$old_live = $this->make_live( $adapter );
@@ -140,17 +121,19 @@ class LifecycleTest extends Tidb_Test_Case {
 		$old_gen  = array_keys( wp_list_filter( $this->metadata(), [ 'state' => 'live' ] ) )[0];
 		$old_rows = $this->raw_rows( $this->generation_table( $old_gen ) );
 
-		$target = $adapter->prepare_target();
-		$table  = $this->generation_table( $target );
-
-		// Force a pending readiness: the replica is gone until the fixture restores it.
-		$this->db->query( "ALTER TABLE `$table` SET TIFLASH REPLICA 0" );
-		$this->assertSame( 'pending', $adapter->get_target_status( $target )['status'] );
-		$this->assertWPError( $adapter->activate_target( $target ) );
+		// Not the most recent target.
+		$older = $adapter->prepare_target();
+		$newer = $adapter->prepare_target();
+		$this->assertWPError( $adapter->activate_target( $older ) );
 		$this->assertSame( 'live', $this->metadata()[ $old_gen ]['state'] );
 
-		$this->db->query( "ALTER TABLE `$table` SET TIFLASH REPLICA 1" );
-		$this->wait_ready( $adapter, $target );
+		// Most recent, but not ready (its table is gone).
+		$this->db->query( 'DROP TABLE `' . $this->generation_table( $newer ) . '`' );
+		$this->assertWPError( $adapter->activate_target( $newer ) );
+		$this->assertSame( 'live', $this->metadata()[ $old_gen ]['state'] );
+
+		$target = $adapter->prepare_target();
+		$this->assertSame( 'ready', $adapter->get_target_status( $target )['status'] );
 		$this->assertTrue( $adapter->activate_target( $target ) );
 
 		$meta = $this->metadata();

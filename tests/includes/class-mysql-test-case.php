@@ -6,13 +6,13 @@ use JET_AI_Search\Vector_Index\Registry;
 use Yoast\PHPUnitPolyfills\TestCases\TestCase;
 
 /**
- * Base class for integration tests on the disposable TiDB cluster.
+ * Base class for integration tests on the disposable MySQL 9 server.
  *
  * Deliberately not WP_UnitTestCase: that class wraps each test in a transaction and turns
- * CREATE TABLE into temporary tables, which hides DDL, TiFlash replicas and other connections.
+ * CREATE TABLE into temporary tables, which hides DDL and other connections.
  * Each test gets its own table prefix (its own "site") and drops its tables afterwards.
  */
-abstract class Tidb_Test_Case extends TestCase {
+abstract class Mysql_Test_Case extends TestCase {
 
 	/**
 	 * @var string
@@ -34,6 +34,7 @@ abstract class Tidb_Test_Case extends TestCase {
 		$this->prefix = $this->new_prefix();
 		$this->db     = Test_DB::connect( $this->prefix );
 		delete_option( Registry::ACTIVE_OPTION );
+		delete_option( Adapter::CAPABILITIES_OPTION );
 	}
 
 	protected function tear_down() {
@@ -41,6 +42,7 @@ abstract class Tidb_Test_Case extends TestCase {
 			Test_DB::drop_prefix_tables( $this->db, $prefix );
 		}
 		delete_option( Registry::ACTIVE_OPTION );
+		delete_option( Adapter::CAPABILITIES_OPTION );
 		parent::tear_down();
 	}
 
@@ -73,7 +75,7 @@ abstract class Tidb_Test_Case extends TestCase {
 	 * @param int     $timeout
 	 * @return array Last status.
 	 */
-	protected function wait_ready( Adapter $adapter, $target, $timeout = 240 ) {
+	protected function wait_ready( Adapter $adapter, $target, $timeout = 30 ) {
 
 		$until = time() + $timeout;
 
@@ -152,7 +154,7 @@ abstract class Tidb_Test_Case extends TestCase {
 	 */
 	protected function raw_rows( $table, $db = null ) {
 		$db = $db ? $db : $this->db;
-		return (array) $db->get_results( "SELECT post_id, ordinal, source, post_title, post_url, fragment, VEC_AS_TEXT(embedding) AS embedding FROM `$table` ORDER BY post_id, ordinal", ARRAY_A );
+		return (array) $db->get_results( "SELECT post_id, ordinal, source, post_title, post_url, fragment, HEX(embedding) AS embedding FROM `$table` ORDER BY post_id, ordinal", ARRAY_A );
 	}
 
 	/**

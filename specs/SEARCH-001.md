@@ -19,13 +19,13 @@ The search handler checks whether semantic search applies, embeds the query, and
 
 Search resolves the active adapter from the server-side registry. The admin snapshot and client-supplied adapter IDs have no role in query routing. During a switch, searches continue on the active index. Requests resolving the strategy after successful activation use the newly enabled adapter.
 
-Adapter retrieval specifications cover [stock MySQL](SEARCH-002.md), [MySQL-compatible native indexing](SEARCH-003.md), [MariaDB vector](SEARCH-004.md) and [SQLite buckets](SEARCH-005.md).
+Adapter retrieval specifications cover [stock MySQL](SEARCH-002.md), [MySQL native vectors](SEARCH-003.md), [MariaDB vector](SEARCH-004.md) and [SQLite buckets](SEARCH-005.md).
 
 ## Shared search contract
 
 - The input is a query embedding plus an optional post-type filter, a maximum Euclidean distance, and a limit on distinct posts. An empty filter or `any` means the backend receives no explicit post-type filter.
 - The output is a ranked list of post IDs and Euclidean distances in ascending order. Each post appears once, ranked by its best matching fragment among the candidates retrieved. A fragment qualifies only when its distance is strictly below the threshold. Apply the result limit after deduplication.
-- Backend implementations may use exact or approximate retrieval as defined in their own specifications. Any native score must be converted to the common distance before applying the threshold or returning the score. An empty result is a normal outcome. Operational failure is reported separately to the caller.
+- Backend implementations may use exact or approximate retrieval as defined in their own specifications. A backend may choose between equivalent ranking paths from server capabilities it detected and saved (for example SQL or PHP distance in [SEARCH-003](SEARCH-003.md)); every path must return the same contract. Any native score must be converted to the common distance before applying the threshold or returning the score. An empty result is a normal outcome. Operational failure is reported separately to the caller.
 
 ## WordPress integration
 

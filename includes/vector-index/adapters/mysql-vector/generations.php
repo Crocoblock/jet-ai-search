@@ -27,7 +27,7 @@ class Generations {
 	const SCHEMA_VERSION = 1;
 
 	/**
-	 * TiDB identifier length limit.
+	 * MySQL identifier length limit.
 	 */
 	const MAX_IDENTIFIER = 64;
 
@@ -234,7 +234,7 @@ class Generations {
 		$wpdb = $this->wpdb;
 		$meta = $this->meta_table();
 
-		$wpdb->query( 'BEGIN PESSIMISTIC' );
+		$wpdb->query( 'START TRANSACTION' );
 
 		$ok = false !== $wpdb->query( $wpdb->prepare( "UPDATE `$meta` SET state = %s WHERE state = %s", self::RETIRED, self::LIVE ) )
 			&& 1 === $wpdb->query( $wpdb->prepare( "UPDATE `$meta` SET state = %s WHERE generation = %d AND state = %s", self::LIVE, $generation, self::STAGING ) )

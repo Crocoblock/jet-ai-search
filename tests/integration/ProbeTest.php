@@ -3,25 +3,24 @@ namespace JET_AI_Search\Tests\Integration;
 
 use JET_AI_Search\Tests\Test_DB;
 use JET_AI_Search\Tests\Test_Env;
-use JET_AI_Search\Tests\Tidb_Test_Case;
+use JET_AI_Search\Tests\Mysql_Test_Case;
+use JET_AI_Search\Vector_Index\Adapters\Mysql_Vector\Adapter;
 
 /**
- * AC-02 Read-only probe of a capable fresh server; AC-03 rows 1, 2, 4 and 6 on real servers.
+ * AC-02 Read-only probe of a capable fresh server; AC-03 rows 1, 2 and 5 on real servers.
  */
-class ProbeTest extends Tidb_Test_Case {
+class ProbeTest extends Mysql_Test_Case {
 
 	/**
-	 * Server state the probe must not change: tables, TiFlash replicas, latest DDL job.
+	 * State the probe must not change: tables and the saved capability option.
 	 *
 	 * @param  \wpdb $db
 	 * @return array
 	 */
 	private function server_state( \wpdb $db ) {
-		$job = $db->get_row( 'ADMIN SHOW DDL JOBS 1', ARRAY_A );
 		return [
-			'tables'   => Test_DB::tables( $db ),
-			'replicas' => $db->get_results( 'SELECT TABLE_SCHEMA, TABLE_NAME, REPLICA_COUNT FROM INFORMATION_SCHEMA.TIFLASH_REPLICA ORDER BY TABLE_SCHEMA, TABLE_NAME', ARRAY_A ),
-			'ddl_job'  => $job ? $job['JOB_ID'] : null,
+			'tables'       => Test_DB::tables( $db ),
+			'capabilities' => get_option( Adapter::CAPABILITIES_OPTION, 'absent' ),
 		];
 	}
 
@@ -41,9 +40,8 @@ class ProbeTest extends Tidb_Test_Case {
 	 */
 	public function other_servers() {
 		return [
-			'row 1: stock MySQL 8'    => [ 'MYSQL8', [ 'TiDB', 'MySQL 8.0' ] ],
-			'row 2: TiDB v8.3'        => [ 'TIDB83', [ '8.3.0', '8.4.0' ] ],
-			'row 4: TiDB w/o TiFlash' => [ 'TIDB_NO_TIFLASH', [ 'TiFlash' ] ],
+			'row 1: MariaDB'   => [ 'MARIADB', [ 'MySQL 9.0', 'MariaDB' ] ],
+			'row 2: MySQL 8.0' => [ 'MYSQL8', [ '8.0.', '9.0' ] ],
 		];
 	}
 
@@ -74,14 +72,14 @@ class ProbeTest extends Tidb_Test_Case {
 
 	}
 
-	public function test_ac03_row6_missing_privilege_is_named() {
+	public function test_ac03_row5_missing_privilege_is_named() {
 
 		$env  = Test_Env::main();
-		$user = 'jas_noidx';
+		$user = 'jas_nocreate';
 
 		$this->db->query( "DROP USER IF EXISTS '$user'@'%'" );
 		$this->db->query( "CREATE USER '$user'@'%' IDENTIFIED BY 'jas_pw'" );
-		$this->db->query( "GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER ON `{$env['name']}`.* TO '$user'@'%'" );
+		$this->db->query( "GRANT SELECT, INSERT, UPDATE, DELETE ON `{$env['name']}`.* TO '$user'@'%'" );
 
 		try {
 			$db     = Test_DB::connect( $this->prefix, array_merge( $env, [ 'user' => $user, 'password' => 'jas_pw' ] ) );
@@ -89,7 +87,7 @@ class ProbeTest extends Tidb_Test_Case {
 			$result = $this->adapter( $db )->safe_probe();
 
 			$this->assertFalse( $result['supported'] );
-			$this->assertStringContainsString( 'INDEX', $result['reason'] );
+			$this->assertStringContainsString( 'CREATE', $result['reason'] );
 			self::assertSafeMessage( $result['reason'] );
 			$this->assertSame( $before, $this->server_state( $this->db ) );
 		} finally {

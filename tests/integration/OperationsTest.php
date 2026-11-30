@@ -2,7 +2,7 @@
 namespace JET_AI_Search\Tests\Integration;
 
 use JET_AI_Search\Tests\Test_DB;
-use JET_AI_Search\Tests\Tidb_Test_Case;
+use JET_AI_Search\Tests\Mysql_Test_Case;
 use JET_AI_Search\Tests\Vectors;
 
 /**
@@ -11,7 +11,7 @@ use JET_AI_Search\Tests\Vectors;
  * The live generation is built once per class (readiness takes seconds) and emptied with
  * direct SQL before each test.
  */
-class OperationsTest extends Tidb_Test_Case {
+class OperationsTest extends Mysql_Test_Case {
 
 	/**
 	 * @var string|null
@@ -183,12 +183,20 @@ class OperationsTest extends Tidb_Test_Case {
 			$this->assertTrue( $this->index->replace_post_fragments( $post, Vectors::set( $post, 'post', 2, $post ) ) );
 		}
 
-		foreach ( [ 'post_title', 'fragment', 'source' ] as $column ) {
-			$this->db->query( "UPDATE `{$this->table()}` SET `$column` = NULL WHERE post_id = 8 AND ordinal = 1" );
+		$corruptions = [
+			'NULL post_title'  => '`post_title` = NULL',
+			'NULL fragment'    => '`fragment` = NULL',
+			'NULL source'      => '`source` = NULL',
+			'short embedding'  => "`embedding` = STRING_TO_VECTOR('[1,2,3]')",
+		];
+
+		foreach ( $corruptions as $column => $set ) {
+			$this->db->query( "UPDATE `{$this->table()}` SET $set WHERE post_id = 8 AND ordinal = 1" );
 			$this->assertSame( '', $this->db->last_error );
 
 			$result = $this->index->read_post_batch( 0, 10 );
-			$this->assertWPError( $result, "NULL $column" );
+			$this->assertWPError( $result, $column );
+			$this->assertSame( [], $result->get_error_data()['posts'] ?? [] );
 			$this->assertStringContainsString( '8', $result->get_error_message() );
 			self::assertSafeMessage( $result->get_error_message() );
 

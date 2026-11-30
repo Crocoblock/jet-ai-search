@@ -1,18 +1,23 @@
 #!/bin/sh
-# Start or stop the disposable database servers used by the test suite.
+# Start or stop the disposable database servers used by the test suite. Plain local
+# processes with their own data directories under $JET_AI_SEARCH_TEST_STATE.
+# --no-defaults keeps any global my.cnf (for example Homebrew's) out of these servers.
 #
-#   tests/bin/test-servers.sh start   # TiDB v8.5.1 + TiFlash (14000), TiDB v8.3 (14001),
-#                                      # TiDB v8.5.1 without TiFlash (14002), MySQL 8.0 (13307)
+#   tests/bin/test-servers.sh start   # MySQL 9 (13309, hosts the WordPress test install),
+#                                      # MySQL 8.0 (13307) and MariaDB (13308) for probe checks
 #   tests/bin/test-servers.sh stop
 #
-# Data and logs live in $JET_AI_SEARCH_TEST_STATE (default ~/wp-tests-jet-ai-search/servers).
-# Requires TiUP (~/.tiup/bin/tiup) and a mysqld 8.0 binary (MYSQLD_BIN, defaults to Local's bundled one).
+# Binaries (override with the variables):
+#   MYSQL9_BIN   default: Homebrew mysql@9.7 (keg-only)
+#   MYSQL8_BIN   default: the MySQL 8.0 bundled with Local
+#   MARIADB_BIN  default: Homebrew mariadb@10.11 (keg-only)
 
 set -e
 
 STATE="${JET_AI_SEARCH_TEST_STATE:-$HOME/wp-tests-jet-ai-search/servers}"
-TIUP="${TIUP_BIN:-$HOME/.tiup/bin/tiup}"
-MYSQLD="${MYSQLD_BIN:-$HOME/Library/Application Support/Local/lightning-services/mysql-8.0.35+4/bin/darwin-arm64/bin/mysqld}"
+MYSQL9="${MYSQL9_BIN:-/opt/homebrew/opt/mysql@9.7/bin/mysqld}"
+MYSQL8="${MYSQL8_BIN:-$HOME/Library/Application Support/Local/lightning-services/mysql-8.0.35+4/bin/darwin-arm64/bin/mysqld}"
+MARIADB="${MARIADB_BIN:-/opt/homebrew/opt/mariadb@10.11/bin/mariadbd}"
 
 mkdir -p "$STATE"
 
@@ -34,20 +39,27 @@ wait_port() { # port, seconds
 	done
 }
 
+start_mysql() { # name, binary, port
+	if [ ! -d "$STATE/$1" ]; then
+		"$2" --no-defaults --initialize-insecure --datadir="$STATE/$1" > "$STATE/$1-init.log" 2>&1
+	fi
+	start_bg "$1" "$2" --no-defaults --datadir="$STATE/$1" --port="$3" --bind-address=127.0.0.1 \
+		--socket="$STATE/$1.sock" --mysqlx=OFF --pid-file="$STATE/$1.mysqld.pid"
+}
+
 case "$1" in
 start)
-	start_bg main "$TIUP" playground v8.5.1 --tag jet-ai-search-tests --db 1 --kv 1 --pd 1 --tiflash 1 --without-monitor --db.port 14000
-	start_bg tidb83 "$TIUP" tidb:v8.3.0 -- -P 14001 --status 10081 --store unistore --path "$STATE/tidb83"
-	start_bg tidb-no-tiflash "$TIUP" tidb:v8.5.1 -- -P 14002 --status 10082 --store unistore --path "$STATE/tidb85"
-	if [ ! -d "$STATE/mysql8" ]; then
-		"$MYSQLD" --initialize-insecure --datadir="$STATE/mysql8" > "$STATE/mysql8-init.log" 2>&1
+	start_mysql mysql97 "$MYSQL9" 13309
+	start_mysql mysql8 "$MYSQL8" 13307
+	if [ ! -d "$STATE/mariadb" ]; then
+		"$(dirname "$MARIADB")/mariadb-install-db" --no-defaults --basedir="$(dirname "$(dirname "$MARIADB")")" --datadir="$STATE/mariadb" --auth-root-authentication-method=normal > "$STATE/mariadb-init.log" 2>&1
 	fi
-	start_bg mysql8 "$MYSQLD" --datadir="$STATE/mysql8" --port=13307 --bind-address=127.0.0.1 --socket="$STATE/mysql8.sock" --mysqlx=OFF --pid-file="$STATE/mysql8.mysqld.pid"
-	for port in 14001 14002 13307 14000; do wait_port $port 600; done
-	echo "TiFlash may need another minute before the first table replica becomes available."
+	start_bg mariadb "$MARIADB" --no-defaults --datadir="$STATE/mariadb" --port=13308 --bind-address=127.0.0.1 \
+		--socket="$STATE/mariadb.sock" --pid-file="$STATE/mariadb.mysqld.pid"
+	for port in 13309 13307 13308; do wait_port $port 60; done
 	;;
 stop)
-	for name in main tidb83 tidb-no-tiflash mysql8; do
+	for name in mysql97 mysql8 mariadb; do
 		if [ -f "$STATE/$name.pid" ]; then
 			kill "$(cat "$STATE/$name.pid")" 2>/dev/null || true
 			rm -f "$STATE/$name.pid"

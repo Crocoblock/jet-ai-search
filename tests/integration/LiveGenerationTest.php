@@ -2,14 +2,14 @@
 namespace JET_AI_Search\Tests\Integration;
 
 use JET_AI_Search\Tests\Test_DB;
-use JET_AI_Search\Tests\Tidb_Test_Case;
+use JET_AI_Search\Tests\Mysql_Test_Case;
 use JET_AI_Search\Tests\Vectors;
 use JET_AI_Search\Vector_Index\Registry;
 
 /**
  * AC-04 Unusable live generation is reported, not hidden.
  */
-class LiveGenerationTest extends Tidb_Test_Case {
+class LiveGenerationTest extends Mysql_Test_Case {
 
 	/**
 	 * @return array

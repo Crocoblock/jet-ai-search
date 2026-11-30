@@ -2,7 +2,7 @@
 namespace JET_AI_Search\Tests\Unit;
 
 use JET_AI_Search\Tests\Fake_Wpdb;
-use JET_AI_Search\Tests\Tidb_Test_Case;
+use JET_AI_Search\Tests\Mysql_Test_Case;
 use JET_AI_Search\Tests\Vectors;
 use JET_AI_Search\Vector_Index\Adapters\Mysql_Vector\Index;
 use Yoast\PHPUnitPolyfills\TestCases\TestCase;
@@ -51,7 +51,7 @@ class ValidationTest extends TestCase {
 		$result = $index->replace_post_fragments( 10, $make_set() );
 
 		$this->assertInstanceOf( \WP_Error::class, $result );
-		Tidb_Test_Case::assertSafeMessage( $result->get_error_message() );
+		Mysql_Test_Case::assertSafeMessage( $result->get_error_message() );
 		$this->assertSame( [], $db->log, 'Validation must fail before any query' );
 
 	}

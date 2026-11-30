@@ -3,13 +3,13 @@ namespace JET_AI_Search\Tests\Integration;
 
 use JET_AI_Search\Tests\Failing_Wpdb;
 use JET_AI_Search\Tests\Test_DB;
-use JET_AI_Search\Tests\Tidb_Test_Case;
+use JET_AI_Search\Tests\Mysql_Test_Case;
 use JET_AI_Search\Tests\Vectors;
 
 /**
  * Injected storage failures on the real cluster: AC-12, AC-14 and AC-15 failure paths, AC-21 data.
  */
-class FailureInjectionTest extends Tidb_Test_Case {
+class FailureInjectionTest extends Mysql_Test_Case {
 
 	/**
 	 * @var Failing_Wpdb

@@ -20,17 +20,18 @@ class DescriptorTest extends TestCase {
 		$row = $rows[0];
 
 		$this->assertTrue( $row['implemented'], 'mysql_vector must be implemented' );
-		$this->assertSame( 'MySQL-compatible vector index (TiDB)', $row['name'] );
+		$this->assertSame( 'MySQL native vector storage (MySQL 9+)', $row['name'] );
 		$this->assertNotSame( '', trim( $row['description'] ) );
 		$this->assertIsArray( $row['setup'] );
 
 		$setup = implode( "\n", $row['setup'] );
 
-		$this->assertStringContainsString( 'v8.4.0', $setup );
-		$this->assertStringContainsString( 'TiFlash', $setup );
-		$this->assertMatchesRegularExpression( '/\bbeta\b/i', $setup );
+		$this->assertStringContainsString( 'MySQL 9.0', $setup );
+		$this->assertStringContainsString( 'DISTANCE()', $setup );
+		$this->assertStringContainsString( 'Community', $setup );
+		$this->assertMatchesRegularExpression( '/HeatWave|MySQL AI/', $setup );
 
-		foreach ( [ 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'ALTER', 'INDEX' ] as $privilege ) {
+		foreach ( [ 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE' ] as $privilege ) {
 			$this->assertMatchesRegularExpression( '/\b' . $privilege . '\b/', $setup, "Setup must name the $privilege privilege" );
 		}
 

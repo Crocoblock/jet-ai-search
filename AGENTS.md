@@ -12,5 +12,5 @@ This WordPress plugin indexes post fragments with OpenAI embeddings. At search t
 ## Checking changes
 
 - From the plugin root, run `php -l` on each changed PHP file.
-- The PHPUnit suite (`composer install`, then `vendor/bin/phpunit`) runs against disposable TiDB and MySQL servers, never a real site. [tests/README.md](tests/README.md) explains setup. It covers the vector index backends; other areas still rely on the manual checks below.
+- The PHPUnit suite (`composer install`, then `vendor/bin/phpunit`) runs against disposable MySQL 9, MySQL 8.0 and MariaDB servers started as local processes, never a real site. [tests/README.md](tests/README.md) explains setup. It covers the vector index backends; other areas still rely on the manual checks below.
 - For indexing or search changes, use a local WordPress site with a configured API key. Fetch a test post type, search for an indexed post, and check that ordinary WordPress search still works when AI returns no IDs. For auto-fetch changes, also edit and delete a post of an enabled type and check the indexed-post count.

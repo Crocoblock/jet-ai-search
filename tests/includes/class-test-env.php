@@ -10,14 +10,14 @@ namespace JET_AI_Search\Tests;
 class Test_Env {
 
 	/**
-	 * Main TiDB cluster (with TiFlash) that hosts the WordPress test install.
+	 * Main MySQL 9 server that hosts the WordPress test install.
 	 *
 	 * @return array { host, user, password, name }
 	 */
 	public static function main() {
 
 		$env = [
-			'host'     => self::get( 'JET_AI_SEARCH_TEST_DB_HOST', '127.0.0.1:14000' ),
+			'host'     => self::get( 'JET_AI_SEARCH_TEST_DB_HOST', '127.0.0.1:13309' ),
 			'user'     => self::get( 'JET_AI_SEARCH_TEST_DB_USER', 'root' ),
 			'password' => self::get( 'JET_AI_SEARCH_TEST_DB_PASSWORD', '' ),
 			'name'     => self::get( 'JET_AI_SEARCH_TEST_DB_NAME', 'jet_ai_search_tests' ),
@@ -36,15 +36,14 @@ class Test_Env {
 	/**
 	 * Host of an auxiliary probe target, or null when it is not configured.
 	 *
-	 * @param  string $name One of MYSQL8, TIDB83, TIDB_NO_TIFLASH.
-	 * @return string|null host:port
+	 * @param  string $name MYSQL8 or MARIADB.
+	 * @return string host:port
 	 */
 	public static function probe_host( $name ) {
 
 		$defaults = [
-			'MYSQL8'          => '127.0.0.1:13307',
-			'TIDB83'          => '127.0.0.1:14001',
-			'TIDB_NO_TIFLASH' => '127.0.0.1:14002',
+			'MYSQL8'  => '127.0.0.1:13307',
+			'MARIADB' => '127.0.0.1:13308',
 		];
 
 		return self::get( 'JET_AI_SEARCH_TEST_' . $name . '_HOST', $defaults[ $name ] );

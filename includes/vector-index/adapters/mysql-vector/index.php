@@ -9,11 +9,12 @@ if ( ! defined( 'WPINC' ) ) {
 }
 
 /**
- * TiDB native vector storage for one generation (STORE-003).
+ * MySQL 9 native vector storage for one generation (STORE-003).
  *
- * Rows are keyed by (post_id, ordinal) and hold the embedding as VECTOR(D). Every value is
- * bound through wpdb::prepare(); the table name comes from Generations. Failures are returned
- * as WP_Error with a display-safe message; the raw server error goes in the error data.
+ * Rows are keyed by (post_id, ordinal) and hold the embedding as VECTOR(D), written and read
+ * as hexadecimal little-endian float32 bytes (exact, ASCII-only SQL). Every value is bound
+ * through wpdb::prepare(); the table name comes from Generations. Failures are returned as
+ * WP_Error with a display-safe message; the raw server error goes in the error data.
  */
 class Index implements Index_Interface {
 
@@ -23,7 +24,7 @@ class Index implements Index_Interface {
 	const FLOAT32_MAX = 3.4028234663852886e38;
 
 	/**
-	 * Rows removed per statement by clear(), to stay within TiDB transaction size limits.
+	 * Rows removed per statement by clear(), to keep each statement small.
 	 */
 	const CLEAR_BATCH = 1000;
 
@@ -43,15 +44,27 @@ class Index implements Index_Interface {
 	private $unavailable;
 
 	/**
+	 * @var array Saved distance capability (STORE-003), used by search ranking.
+	 */
+	private $capabilities;
+
+	/**
+	 * Seconds to wait for another writer of the same post.
+	 */
+	const LOCK_TIMEOUT = 10;
+
+	/**
 	 * @param \wpdb          $wpdb        Connection of the site.
 	 * @param array|null     $generation  { generation, dimension, table? }. Null when there is no usable generation.
-	 * @param \WP_Error|null $unavailable Error every operation returns when the generation is unusable.
+	 * @param \WP_Error|null $unavailable  Error every operation returns when the generation is unusable.
+	 * @param array          $capabilities Saved distance capability.
 	 */
-	public function __construct( \wpdb $wpdb, $generation, $unavailable = null ) {
+	public function __construct( \wpdb $wpdb, $generation, $unavailable = null, array $capabilities = [] ) {
 
-		$this->wpdb        = $wpdb;
-		$this->generation  = $generation;
-		$this->unavailable = $unavailable;
+		$this->wpdb         = $wpdb;
+		$this->generation   = $generation;
+		$this->unavailable  = $unavailable;
+		$this->capabilities = $capabilities;
 
 		if ( $generation && empty( $generation['table'] ) ) {
 			$this->generation['table'] = ( new Generations( $wpdb ) )->table( $generation['generation'] );
@@ -70,9 +83,9 @@ class Index implements Index_Interface {
 	/**
 	 * {@inheritdoc}
 	 *
-	 * Validates the whole set first, then deletes and inserts in one pessimistic transaction.
-	 * A point lock on (post_id, 0) serializes writers of the same post; TiDB takes it even when
-	 * the row does not exist, so no gap lock is needed.
+	 * Validates the whole set first, then deletes and inserts in one transaction. A named lock
+	 * per site, generation and post serializes writers of the same post; InnoDB gap locks
+	 * would deadlock two first inserts of an absent post instead.
 	 */
 	public function replace_post_fragments( $post_id, array $fragments ) {
 
@@ -93,15 +106,34 @@ class Index implements Index_Interface {
 		$wpdb    = $this->wpdb;
 		$table   = $this->table();
 		$post_id = (int) $post_id;
+		$lock    = 'jas_vec_' . md5( $table . ':' . $post_id );
 
-		if ( false === $wpdb->query( 'BEGIN PESSIMISTIC' ) ) {
-			return $this->storage_error( __( 'Could not start writing to the vector index.', 'jet-ai-search' ) );
+		if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $lock, self::LOCK_TIMEOUT ) ) ) {
+			return $this->storage_error( __( 'Another update of this post is still running in the vector index.', 'jet-ai-search' ) );
 		}
 
-		$wpdb->get_var( $wpdb->prepare( "SELECT 1 FROM `$table` WHERE post_id = %d AND ordinal = 0 FOR UPDATE", $post_id ) );
+		$result = $this->write_rows( $post_id, $rows );
 
-		if ( '' !== $wpdb->last_error ) {
-			return $this->rollback( __( 'Could not lock the post in the vector index.', 'jet-ai-search' ) );
+		$wpdb->query( $wpdb->prepare( 'DO RELEASE_LOCK(%s)', $lock ) );
+
+		return $result;
+
+	}
+
+	/**
+	 * Delete and insert one post's rows in a transaction. The caller holds the post's lock.
+	 *
+	 * @param  int   $post_id
+	 * @param  array $rows Validated rows keyed by ordinal.
+	 * @return true|\WP_Error
+	 */
+	private function write_rows( $post_id, array $rows ) {
+
+		$wpdb  = $this->wpdb;
+		$table = $this->table();
+
+		if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
+			return $this->storage_error( __( 'Could not start writing to the vector index.', 'jet-ai-search' ) );
 		}
 
 		if ( false === $wpdb->query( $wpdb->prepare( "DELETE FROM `$table` WHERE post_id = %d", $post_id ) ) ) {
@@ -111,7 +143,7 @@ class Index implements Index_Interface {
 		foreach ( $rows as $ordinal => $row ) {
 
 			$inserted = $wpdb->query( $wpdb->prepare(
-				"INSERT INTO `$table` (post_id, ordinal, source, post_title, post_url, fragment, embedding) VALUES (%d, %d, %s, %s, %s, %s, %s)",
+				"INSERT INTO `$table` (post_id, ordinal, source, post_title, post_url, fragment, embedding) VALUES (%d, %d, %s, %s, %s, %s, UNHEX(%s))",
 				$post_id,
 				$ordinal,
 				$row['source'],
@@ -179,7 +211,7 @@ class Index implements Index_Interface {
 		$placeholders = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
 
 		$rows = $wpdb->get_results( $wpdb->prepare(
-			"SELECT post_id, ordinal, source, post_title, post_url, fragment, VEC_AS_TEXT(embedding) AS embedding FROM `$table` WHERE post_id IN ($placeholders) ORDER BY post_id ASC, ordinal ASC",
+			"SELECT post_id, ordinal, source, post_title, post_url, fragment, HEX(embedding) AS embedding FROM `$table` WHERE post_id IN ($placeholders) ORDER BY post_id ASC, ordinal ASC",
 			$ids
 		), ARRAY_A );
 
@@ -274,8 +306,7 @@ class Index implements Index_Interface {
 	/**
 	 * {@inheritdoc}
 	 *
-	 * Deletes in bounded batches instead of TRUNCATE: TRUNCATE needs the DROP privilege and
-	 * recreates the table, which resets the TiFlash replica.
+	 * Deletes in bounded batches instead of TRUNCATE, which needs the DROP privilege.
 	 */
 	public function clear() {
 
@@ -317,22 +348,12 @@ class Index implements Index_Interface {
 	}
 
 	/**
-	 * Query shape SEARCH-003 uses, for readiness checks of the ANN index.
-	 * The ordering expression must stay compatible with the HNSW index.
+	 * Saved distance capability this strategy was built with (SEARCH-003 picks its ranking path from it).
 	 *
-	 * @param  \wpdb  $wpdb
-	 * @param  string $table
-	 * @param  string $vector Vector text, bound as a value.
-	 * @param  int    $limit
-	 * @return string Prepared SQL.
+	 * @return array { @type string $server_version, @type bool $distance, @type int $checked_at }
 	 */
-	public static function search_sql( \wpdb $wpdb, $table, $vector, $limit ) {
-		return $wpdb->prepare(
-			"SELECT post_id, ordinal, source, VEC_L2_DISTANCE(embedding, %s) AS distance FROM `$table` ORDER BY VEC_L2_DISTANCE(embedding, %s) ASC LIMIT %d",
-			$vector,
-			$vector,
-			$limit
-		);
+	public function get_capabilities() {
+		return $this->capabilities;
 	}
 
 	/**
@@ -374,8 +395,7 @@ class Index implements Index_Interface {
 					return $this->invalid( __( 'An embedding contains a value outside the single-precision range.', 'jet-ai-search' ) );
 				}
 
-				// Round to float32 first, so the text below parses back to this exact value.
-				$vector[] = unpack( 'g', pack( 'g', $value ) )[1];
+				$vector[] = $value;
 
 			}
 
@@ -390,8 +410,8 @@ class Index implements Index_Interface {
 				'post_title' => isset( $fragment['post_title'] ) ? (string) $fragment['post_title'] : '',
 				'post_url'   => isset( $fragment['post_url'] ) ? (string) $fragment['post_url'] : '',
 				'fragment'   => isset( $fragment['fragment'] ) ? (string) $fragment['fragment'] : '',
-				// json_encode() is locale-independent and writes the shortest exact form of each value.
-				'embedding'  => wp_json_encode( $vector ),
+				// Little-endian float32 bytes as hex: exact, and keeps the SQL text ASCII.
+				'embedding'  => bin2hex( pack( 'g*', ...$vector ) ),
 			];
 
 		}
@@ -401,31 +421,25 @@ class Index implements Index_Interface {
 	}
 
 	/**
-	 * Decode stored vector text into D float32 values as PHP floats.
+	 * Decode HEX(embedding) into D float32 values as PHP floats.
 	 *
-	 * @param  string|null $text
+	 * @param  string|null $hex
 	 * @return float[]|null Null when NULL, malformed, of the wrong length or not finite.
 	 */
-	private function decode( $text ) {
+	private function decode( $hex ) {
 
-		if ( ! is_string( $text ) ) {
+		$dimension = (int) $this->generation['dimension'];
+
+		if ( ! is_string( $hex ) || strlen( $hex ) !== 8 * $dimension || ! ctype_xdigit( $hex ) ) {
 			return null;
 		}
 
-		$values = json_decode( $text, true );
+		$vector = array_values( unpack( 'g*', hex2bin( $hex ) ) );
 
-		if ( ! is_array( $values ) || count( $values ) !== (int) $this->generation['dimension'] ) {
-			return null;
-		}
-
-		$vector = [];
-
-		foreach ( $values as $value ) {
-			if ( ( ! is_int( $value ) && ! is_float( $value ) ) || ! is_finite( (float) $value ) ) {
+		foreach ( $vector as $value ) {
+			if ( ! is_finite( $value ) ) {
 				return null;
 			}
-			// VEC_AS_TEXT prints the shortest float32 form; re-round so values equal the stored float32.
-			$vector[] = unpack( 'g', pack( 'g', (float) $value ) )[1];
 		}
 
 		return $vector;

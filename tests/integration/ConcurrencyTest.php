@@ -1,7 +1,7 @@
 <?php
 namespace JET_AI_Search\Tests\Integration;
 
-use JET_AI_Search\Tests\Tidb_Test_Case;
+use JET_AI_Search\Tests\Mysql_Test_Case;
 use JET_AI_Search\Tests\Vectors;
 
 /**
@@ -10,7 +10,7 @@ use JET_AI_Search\Tests\Vectors;
  * Workers are separate PHP processes (tests/bin/race-worker.php) that boot WordPress
  * without reinstalling it and start their write at a shared wall-clock instant.
  */
-class ConcurrencyTest extends Tidb_Test_Case {
+class ConcurrencyTest extends Mysql_Test_Case {
 
 	/**
 	 * Start a worker process.

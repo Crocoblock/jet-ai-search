@@ -2,13 +2,13 @@
 namespace JET_AI_Search\Tests\Integration;
 
 use JET_AI_Search\Tests\Test_DB;
-use JET_AI_Search\Tests\Tidb_Test_Case;
+use JET_AI_Search\Tests\Mysql_Test_Case;
 use JET_AI_Search\Tests\Vectors;
 
 /**
  * AC-19 Site and generation isolation.
  */
-class IsolationTest extends Tidb_Test_Case {
+class IsolationTest extends Mysql_Test_Case {
 
 	public function test_live_strategy_touches_only_its_own_generation() {
 

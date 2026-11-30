@@ -12,22 +12,24 @@ if ( ! defined( 'WPINC' ) ) {
 }
 
 /**
- * MySQL-compatible native vector index backend descriptor for TiDB with TiFlash (STORE-003).
+ * MySQL 9 native vector storage backend descriptor (STORE-003).
  *
- * Owns the read-only environment probe and the target lifecycle (prepare, readiness,
- * activation) the switching job uses. Storage operations live in Index.
+ * Owns the read-only environment probe, detection of DISTANCE() (MySQL HeatWave and
+ * MySQL AI only) saved per site with the server version, and the target lifecycle
+ * (prepare, readiness, activation) the switching job uses. Storage lives in Index.
  */
 class Adapter extends Base_Adapter implements Target_Lifecycle {
 
 	/**
-	 * Oldest supported TiDB version.
+	 * Oldest MySQL version with the VECTOR type.
 	 */
-	const MIN_TIDB_VERSION = '8.4.0';
+	const MIN_MYSQL_VERSION = '9.0.0';
 
 	/**
-	 * Candidate count used for the readiness EXPLAIN (SEARCH-003 starting K).
+	 * Option holding the saved distance capability of this site's server.
+	 * Kept apart from the plugin settings so a settings save cannot reset it.
 	 */
-	const PLAN_CHECK_LIMIT = 32;
+	const CAPABILITIES_OPTION = 'jet_ai_search_mysql_vector_capabilities';
 
 	/**
 	 * @var \wpdb|null Connection override (tests, another site). Defaults to the global $wpdb.
@@ -52,14 +54,14 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	 * @return string Name shown in the adapter matrix.
 	 */
 	public function get_name() {
-		return __( 'MySQL-compatible vector index (TiDB)', 'jet-ai-search' );
+		return __( 'MySQL native vector storage (MySQL 9+)', 'jet-ai-search' );
 	}
 
 	/**
 	 * @return string Short description shown in the adapter matrix.
 	 */
 	public function get_description() {
-		return __( "Native HNSW vector retrieval in the site's own self-hosted TiDB database.", 'jet-ai-search' );
+		return __( "Native VECTOR storage in the site's own MySQL 9 database, ranked in the database where MySQL HeatWave or MySQL AI provides DISTANCE().", 'jet-ai-search' );
 	}
 
 	/**
@@ -69,8 +71,8 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	 */
 	public function get_setup_instructions() {
 		return [
-			__( 'The WordPress database must be TiDB Self-Managed v8.4.0 or later (v8.5.0 or later recommended) with at least one TiFlash node deployed. TiFlash encryption at rest is not supported for vector indexes.', 'jet-ai-search' ),
-			__( 'PingCAP labels TiDB vector search as beta. It may change without notice.', 'jet-ai-search' ),
+			__( 'The WordPress database must be MySQL 9.0 or later. MariaDB and MySQL 8.x are not supported.', 'jet-ai-search' ),
+			__( 'On MySQL Community or Commercial, search results are ranked in PHP. On MySQL HeatWave or MySQL AI, DISTANCE() is used to rank them in the database.', 'jet-ai-search' ),
 			sprintf(
 				/* translators: %s: comma-separated privilege names */
 				__( 'The WordPress database user needs these privileges on the WordPress database: %s.', 'jet-ai-search' ),
@@ -81,13 +83,13 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	}
 
 	/**
-	 * Privileges the probe checks on the WordPress database: provisioning (CREATE, ALTER for the
-	 * TiFlash replica, INDEX for the vector index), transactional DML, and metadata updates.
+	 * Privileges the probe checks on the WordPress database: provisioning (CREATE),
+	 * transactional DML, and metadata updates.
 	 *
 	 * @return string[]
 	 */
 	public function get_required_privileges() {
-		return [ 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'ALTER', 'INDEX' ];
+		return [ 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE' ];
 	}
 
 	/**
@@ -107,7 +109,7 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 
 	/**
 	 * Read-only capability check (STORE-003 probe reason table, checked in order).
-	 * Issues only SELECT, SHOW and EXPLAIN statements.
+	 * Issues only SELECT and SHOW statements and writes no option.
 	 *
 	 * @return array { @type bool $supported, @type string $reason }
 	 */
@@ -116,53 +118,36 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 		$db      = $this->wpdb();
 		$version = (string) $db->get_var( 'SELECT VERSION()' );
 
-		// 1. TiDB.
-		if ( ! preg_match( '/TiDB-v?(\d+\.\d+\.\d+)/i', $version, $tidb ) ) {
+		// 1. MySQL (MariaDB and TiDB report MySQL-like versions with their own suffix).
+		if ( ! preg_match( '/^(\d+\.\d+\.\d+)/', $version, $mysql ) || preg_match( '/mariadb|tidb/i', $version ) ) {
 			return $this->unsupported( sprintf(
-				/* translators: %s: detected database server, e.g. "MySQL 8.0.35" */
-				__( 'TiDB is required, but the WordPress database server is %s.', 'jet-ai-search' ),
+				/* translators: %s: detected database server, e.g. "MariaDB 10.11.18" */
+				__( 'MySQL 9.0 or later is required, but the WordPress database server is %s.', 'jet-ai-search' ),
 				self::describe_server( $version )
 			) );
 		}
 
 		// 2. Version.
-		if ( version_compare( $tidb[1], self::MIN_TIDB_VERSION, '<' ) ) {
+		if ( version_compare( $mysql[1], self::MIN_MYSQL_VERSION, '<' ) ) {
 			return $this->unsupported( sprintf(
-				/* translators: 1: detected TiDB version, 2: minimum version */
-				__( 'TiDB %1$s is installed, but TiDB %2$s or later is required.', 'jet-ai-search' ),
-				$tidb[1],
-				self::MIN_TIDB_VERSION
+				/* translators: %s: detected MySQL version */
+				__( 'MySQL %s is installed, but MySQL 9.0 or later is required for the VECTOR type.', 'jet-ai-search' ),
+				$mysql[1]
 			) );
 		}
 
-		// 3. VECTOR(D) and VEC_L2_DISTANCE.
-		$dimension = Data::EMBEDDING_DIMENSION;
-		$zero      = self::zero_vector();
-		$distance  = $db->get_var( $db->prepare(
-			"SELECT VEC_L2_DISTANCE(CAST(%s AS VECTOR($dimension)), CAST(%s AS VECTOR($dimension)))",
-			$zero,
-			$zero
-		) );
+		// 3. VECTOR(D).
+		$dimension = (int) $db->get_var( $db->prepare( 'SELECT VECTOR_DIM(STRING_TO_VECTOR(%s))', self::zero_vector() ) );
 
-		if ( null === $distance || '' !== $db->last_error ) {
+		if ( Data::EMBEDDING_DIMENSION !== $dimension || '' !== $db->last_error ) {
 			return $this->unsupported( sprintf(
 				/* translators: %d: embedding dimension */
-				__( 'Vector support is missing: the server cannot store VECTOR(%d) values or compute VEC_L2_DISTANCE.', 'jet-ai-search' ),
-				$dimension
+				__( 'Vector support is missing: the server cannot store %d-dimension VECTOR values.', 'jet-ai-search' ),
+				Data::EMBEDDING_DIMENSION
 			) );
 		}
 
-		// 4. TiFlash. Store status is readable without the PROCESS privilege.
-		$tiflash = (int) $db->get_var( $db->prepare(
-			"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TIKV_STORE_STATUS WHERE LABEL LIKE %s AND STORE_STATE_NAME = 'Up'",
-			'%' . $db->esc_like( '"tiflash"' ) . '%'
-		) );
-
-		if ( $tiflash < 1 ) {
-			return $this->unsupported( __( 'TiFlash is required, but no available TiFlash node was found.', 'jet-ai-search' ) );
-		}
-
-		// 5 and 6. Effective grants.
+		// 4 and 5. Effective grants.
 		$grants = $db->get_col( 'SHOW GRANTS FOR CURRENT_USER()' );
 
 		if ( empty( $grants ) || '' !== $db->last_error ) {
@@ -179,7 +164,7 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 			) );
 		}
 
-		// 7. Table identifiers. Checked before any SQL that uses the prefix.
+		// 6. Table identifiers. Checked before any SQL that uses the prefix.
 		$generations = $this->generations();
 
 		if ( ! $generations->is_prefix_safe() ) {
@@ -190,18 +175,13 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 			return $this->unsupported( __( 'The table prefix is too long for the vector index table names.', 'jet-ai-search' ) );
 		}
 
-		// 8. Live generation, only while this backend is active.
+		// 7. Live generation, only while this backend is active.
 		if ( $this->get_id() === Plugin::instance()->vector_index->get_active_id() ) {
 
-			$live    = $generations->get_live();
-			$problem = $this->live_problem( $live );
-
-			if ( ! $problem ) {
-				$problem = $this->replica_problem( $live['table'] );
-			}
+			$problem = $this->live_problem( $generations->get_live() );
 
 			if ( $problem ) {
-				return $this->unsupported( __( 'The active MySQL-compatible vector index is unusable.', 'jet-ai-search' ) . ' ' . $problem );
+				return $this->unsupported( __( 'The active MySQL vector index is unusable.', 'jet-ai-search' ) . ' ' . $problem );
 			}
 
 		}
@@ -211,7 +191,63 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	}
 
 	/**
-	 * Strategy for the site's live generation. Never provisions anything: without a usable
+	 * Detect whether DISTANCE() computes Euclidean distance on this server. Read-only.
+	 *
+	 * @return array { @type string $server_version, @type bool $distance, @type int $checked_at }
+	 */
+	public function detect_capabilities() {
+
+		$db     = $this->wpdb();
+		$result = $db->get_var( "SELECT DISTANCE(STRING_TO_VECTOR('[0,0]'), STRING_TO_VECTOR('[3,4]'), 'EUCLIDEAN')" );
+
+		return [
+			'server_version' => (string) $db->db_server_info(),
+			'distance'       => '' === $db->last_error && null !== $result && abs( (float) $result - 5.0 ) < 1e-6,
+			'checked_at'     => time(),
+		];
+
+	}
+
+	/**
+	 * Saved capability record, detected again and saved when the server version changed.
+	 * With a current record this runs no query beyond the (autoloaded) option read.
+	 *
+	 * @return array { @type string $server_version, @type bool $distance, @type int $checked_at }
+	 */
+	public function get_capabilities() {
+
+		$saved = get_option( self::CAPABILITIES_OPTION );
+
+		if ( is_array( $saved ) && isset( $saved['server_version'] ) && (string) $this->wpdb()->db_server_info() === $saved['server_version'] ) {
+			return $saved;
+		}
+
+		return $this->save_capabilities();
+
+	}
+
+	/**
+	 * Detect and save the capability record.
+	 *
+	 * @return array
+	 */
+	public function save_capabilities() {
+		$capabilities = $this->detect_capabilities();
+		// Autoloaded: every request that resolves the strategy reads it.
+		update_option( self::CAPABILITIES_OPTION, $capabilities, true );
+		return $capabilities;
+	}
+
+	/**
+	 * Forget the saved capability record, so the next resolution detects it again.
+	 */
+	public function forget_capabilities() {
+		delete_option( self::CAPABILITIES_OPTION );
+	}
+
+	/**
+	 * Strategy for the site's live generation, with the saved distance capability (detected
+	 * again when the server version changed). Never provisions anything: without a usable
 	 * live generation every operation of the returned strategy fails.
 	 *
 	 * @return Index
@@ -231,21 +267,21 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 		if ( $problem ) {
 			return new Index( $db, null, $this->error(
 				'jet_ai_search_vector_unavailable',
-				__( 'The active MySQL-compatible vector index is unusable.', 'jet-ai-search' ) . ' ' . $problem,
+				__( 'The active MySQL vector index is unusable.', 'jet-ai-search' ) . ' ' . $problem,
 				[ 'generation' => $live ? $live['generation'] : null, 'db_error' => $db->last_error ]
 			) );
 		}
 
-		return new Index( $db, $live );
+		return new Index( $db, $live, null, $this->get_capabilities() );
 
 	}
 
 	/**
 	 * {@inheritdoc}
 	 *
-	 * Creates a new staging generation: metadata row (state provisioning), table with
-	 * VECTOR(D), one TiFlash replica, then the HNSW L2 index. The row becomes staging only
-	 * when every step succeeded; otherwise it is marked failed and can never be activated.
+	 * Saves the distance capability, then creates a new staging generation: metadata row
+	 * (state provisioning) and the table with VECTOR(D). The row becomes staging only when
+	 * the table exists; otherwise it is marked failed and can never be activated.
 	 */
 	public function prepare_target() {
 
@@ -255,6 +291,8 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 		if ( ! $generations->is_prefix_safe() || ! $generations->fits_identifier_limit() ) {
 			return $this->error( 'jet_ai_search_vector_prepare', __( 'The table prefix cannot be used for the vector index.', 'jet-ai-search' ) );
 		}
+
+		$this->save_capabilities();
 
 		if ( ! $generations->ensure_meta_table() ) {
 			return $this->error( 'jet_ai_search_vector_prepare', __( 'Could not create the vector index metadata.', 'jet-ai-search' ), [ 'db_error' => $db->last_error ] );
@@ -281,8 +319,6 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 				embedding VECTOR($dimension) NOT NULL,
 				PRIMARY KEY (post_id, ordinal)
 			) $collate",
-			__( 'Could not create the TiFlash replica for the vector index.', 'jet-ai-search' ) => "ALTER TABLE `$table` SET TIFLASH REPLICA 1",
-			__( 'Could not create the vector index. Check that the database user has the INDEX privilege.', 'jet-ai-search' ) => "CREATE VECTOR INDEX idx_embedding ON `$table` ((VEC_L2_DISTANCE(embedding))) USING HNSW",
 		];
 
 		foreach ( $steps as $message => $sql ) {
@@ -323,54 +359,28 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	/**
 	 * {@inheritdoc}
 	 *
-	 * Ready needs an available TiFlash replica, no index build error and an EXPLAIN of the
-	 * SEARCH-003 query that uses the ANN index. The index build itself may still be running.
+	 * MySQL builds nothing asynchronously: a generation is ready once its metadata is
+	 * staging (or live) and its table exists.
 	 */
 	public function get_target_status( $target ) {
 
-		$db = $this->wpdb();
+		$generations = $this->generations();
 
-		if ( ! $this->generations()->is_prefix_safe() ) {
+		if ( ! $generations->is_prefix_safe() ) {
 			return $this->failed( __( 'The table prefix cannot be used for the vector index.', 'jet-ai-search' ), [ 'generation' => (int) $target ] );
 		}
 
-		$generation = $this->generations()->get( $target );
+		$generation = $generations->get( $target );
 
 		if ( ! $generation || ! in_array( $generation['state'], [ Generations::STAGING, Generations::LIVE ], true ) ) {
 			return $this->failed( __( 'The new vector index has no usable metadata.', 'jet-ai-search' ), [ 'generation' => (int) $target ] );
 		}
 
-		$table = $generation['table'];
-
-		if ( ! $this->generations()->table_exists( $table ) ) {
+		if ( ! $generations->table_exists( $generation['table'] ) ) {
 			return $this->failed( __( 'The new vector index table is missing.', 'jet-ai-search' ), [ 'generation' => (int) $target ] );
 		}
 
-		$build_error = $this->index_build_error( $table );
-
-		if ( $build_error ) {
-			return $this->failed( __( 'TiDB reported an error while building the vector index.', 'jet-ai-search' ), [ 'generation' => (int) $target, 'db_error' => $build_error ] );
-		}
-
-		$replica = $this->replica( $table );
-
-		if ( ! $replica || 1 !== (int) $replica['AVAILABLE'] ) {
-			return $this->pending( $replica
-				/* translators: %d: percentage */
-				? sprintf( __( 'TiFlash replica %d%% synchronized.', 'jet-ai-search' ), (int) round( 100 * (float) $replica['PROGRESS'] ) )
-				: __( 'Waiting for the TiFlash replica.', 'jet-ai-search' )
-			);
-		}
-
-		$plan = $db->get_results( 'EXPLAIN ' . Index::search_sql( $db, $table, self::zero_vector(), self::PLAN_CHECK_LIMIT ), ARRAY_A );
-
-		foreach ( (array) $plan as $step ) {
-			if ( isset( $step['operator info'] ) && false !== strpos( $step['operator info'], 'annIndex:' ) ) {
-				return [ 'status' => 'ready', 'progress' => '', 'reason' => '' ];
-			}
-		}
-
-		return $this->pending( __( 'Waiting for TiDB to use the vector index.', 'jet-ai-search' ) );
+		return [ 'status' => 'ready', 'progress' => '', 'reason' => '' ];
 
 	}
 
@@ -439,64 +449,6 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	}
 
 	/**
-	 * Replica or index build problems of an existing table.
-	 *
-	 * @param  string $table
-	 * @return string Safe description, or ''.
-	 */
-	private function replica_problem( $table ) {
-
-		if ( $this->index_build_error( $table ) ) {
-			return __( 'TiDB reports a vector index build error.', 'jet-ai-search' );
-		}
-
-		$replica = $this->replica( $table );
-
-		if ( ! $replica || 1 !== (int) $replica['AVAILABLE'] ) {
-			return __( 'Its TiFlash replica is not available.', 'jet-ai-search' );
-		}
-
-		return '';
-
-	}
-
-	/**
-	 * @param  string $table
-	 * @return array|null TIFLASH_REPLICA row.
-	 */
-	private function replica( $table ) {
-		$db = $this->wpdb();
-		return $db->get_row( $db->prepare(
-			'SELECT AVAILABLE, PROGRESS FROM INFORMATION_SCHEMA.TIFLASH_REPLICA WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s',
-			$table
-		), ARRAY_A );
-	}
-
-	/**
-	 * First index build error TiDB reports for a table.
-	 *
-	 * @param  string $table
-	 * @return string Raw error text, or ''. A failed metadata query is not a build error.
-	 */
-	private function index_build_error( $table ) {
-
-		$db   = $this->wpdb();
-		$rows = $db->get_results( $db->prepare(
-			'SELECT ERROR_MESSAGE, ROWS_STABLE_NOT_INDEXED FROM INFORMATION_SCHEMA.TIFLASH_INDEXES WHERE TIDB_DATABASE = DATABASE() AND TIDB_TABLE = %s',
-			$table
-		), ARRAY_A );
-
-		foreach ( (array) $rows as $row ) {
-			if ( ! empty( $row['ERROR_MESSAGE'] ) ) {
-				return (string) $row['ERROR_MESSAGE'];
-			}
-		}
-
-		return '';
-
-	}
-
-	/**
 	 * Union of privileges granted on the given database (or globally).
 	 *
 	 * @param  string[] $grants SHOW GRANTS lines.
@@ -524,7 +476,7 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 			$privileges = array_map( 'trim', explode( ',', strtoupper( $matches[1] ) ) );
 
 			if ( in_array( 'ALL', $privileges, true ) || in_array( 'ALL PRIVILEGES', $privileges, true ) ) {
-				return [ 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'ALTER', 'INDEX', 'DROP', 'PROCESS' ];
+				return [ 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'CREATE', 'ALTER', 'INDEX', 'DROP' ];
 			}
 
 			$granted = array_merge( $granted, $privileges );
@@ -572,7 +524,10 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	 */
 	private static function describe_server( $version ) {
 		$number = preg_match( '/^(\d+(?:\.\d+)*)/', $version, $matches ) ? $matches[1] : '';
-		$type   = false !== stripos( $version, 'mariadb' ) ? 'MariaDB' : 'MySQL';
+		if ( preg_match( '/tidb-v?(\d+(?:\.\d+)*)/i', $version, $tidb ) ) {
+			$number = $tidb[1];
+		}
+		$type   = false !== stripos( $version, 'mariadb' ) ? 'MariaDB' : ( false !== stripos( $version, 'tidb' ) ? 'TiDB' : 'MySQL' );
 		return '' !== $number ? $type . ' ' . $number : __( 'an unknown server', 'jet-ai-search' );
 	}
 
@@ -589,14 +544,6 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	 */
 	private function unsupported( $reason ) {
 		return [ 'supported' => false, 'reason' => $reason ];
-	}
-
-	/**
-	 * @param  string $progress
-	 * @return array
-	 */
-	private function pending( $progress ) {
-		return [ 'status' => 'pending', 'progress' => $progress, 'reason' => '' ];
 	}
 
 	/**

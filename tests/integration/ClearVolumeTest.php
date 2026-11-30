@@ -1,7 +1,7 @@
 <?php
 namespace JET_AI_Search\Tests\Integration;
 
-use JET_AI_Search\Tests\Tidb_Test_Case;
+use JET_AI_Search\Tests\Mysql_Test_Case;
 use JET_AI_Search\Tests\Vectors;
 
 /**
@@ -9,7 +9,7 @@ use JET_AI_Search\Tests\Vectors;
  *
  * @group slow
  */
-class ClearVolumeTest extends Tidb_Test_Case {
+class ClearVolumeTest extends Mysql_Test_Case {
 
 	public function test_clear_100k_fragments() {
 
