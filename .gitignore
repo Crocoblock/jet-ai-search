@@ -15,3 +15,6 @@ prepros.config
 .DS_Store
 config.codekit3
 /.artifacts
+/vendor
+composer.lock
+.phpunit.result.cache
