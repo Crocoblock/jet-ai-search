@@ -56,6 +56,7 @@ class Registry {
 	 */
 	private function register_default_adapters() {
 		$this->register( new Adapters\Mysql_Scan\Adapter() );
+		$this->register( new Adapters\Mysql_Vector\Adapter() );
 	}
 
 	/**
