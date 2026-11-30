@@ -19,3 +19,4 @@ config.codekit3
 /composer.lock
 /.phpunit.result.cache
 /vendor
+tidb-slow.log
