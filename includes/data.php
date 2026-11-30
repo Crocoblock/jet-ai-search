@@ -11,6 +11,17 @@ if ( ! defined( 'WPINC' ) ) {
  */
 class Data {
 
+	/**
+	 * Embedding model used for indexed fragments and search queries.
+	 * Stored vectors are only comparable with query vectors from the same model.
+	 */
+	const EMBEDDING_MODEL = 'text-embedding-ada-002';
+
+	/**
+	 * Number of dimensions EMBEDDING_MODEL returns.
+	 */
+	const EMBEDDING_DIMENSION = 1536;
+
 	private $totals = [];
 	private $stats_error = null;
 	
@@ -154,7 +165,7 @@ class Data {
 		$open_ai = new Open_AI( Plugin::instance()->settings->get( 'api_key' ) );
 
 		$result = $open_ai->request( 'embeddings', json_encode( [
-			'model' => 'text-embedding-ada-002',
+			'model' => self::EMBEDDING_MODEL,
 			'input' => 1 === count( $inputs ) ? $inputs[0] : $inputs,
 		] ) );
 

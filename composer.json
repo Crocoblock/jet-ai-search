@@ -1,0 +1,17 @@
+{
+    "name": "crocoblock/jet-ai-search",
+    "description": "Development dependencies for the Jet AI Search test suite.",
+    "type": "wordpress-plugin",
+    "license": "GPL-2.0-or-later",
+    "require-dev": {
+        "phpunit/phpunit": "^9.6",
+        "yoast/phpunit-polyfills": "^4.0"
+    },
+    "scripts": {
+        "test": "phpunit",
+        "test:unit": "phpunit --testsuite unit"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}

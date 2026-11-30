@@ -11,7 +11,7 @@ acceptance_criteria: ["Only the four v1 backend IDs can be registered.", "Indexi
 ## Status
 
 - Last updated: 2026-11-30
-- Related [ADMIN-001 · Settings and index administration](ADMIN-001.md), [INDEX-001 · Bulk indexing, statistics and post lifecycle](INDEX-001.md), [SEARCH-001 · WordPress and JetSearch semantic search](SEARCH-001.md), [STORE-002 · Stock MySQL storage](STORE-002.md)
+- Related [ADMIN-001 · Settings and index administration](ADMIN-001.md), [INDEX-001 · Bulk indexing, statistics and post lifecycle](INDEX-001.md), [SEARCH-001 · WordPress and JetSearch semantic search](SEARCH-001.md), [STORE-002 · Stock MySQL storage](STORE-002.md), [STORE-003 · MySQL native vector storage](STORE-003.md)
 
 ## Summary
 
@@ -22,7 +22,7 @@ Jet AI Search uses the Strategy pattern for the vector index. One site-wide back
 | Stable ID | Backend | Implementation specifications |
 | --- | --- | --- |
 | `mysql_scan` | Stock MySQL with PHP scanning | [Storage](STORE-002.md), [Search](SEARCH-002.md) |
-| `mysql_vector` | MySQL-compatible server with a native vector index | [Storage](STORE-003.md), [Search](SEARCH-003.md) |
+| `mysql_vector` | MySQL 9 with native `VECTOR` storage | [Storage](STORE-003.md), [Search](SEARCH-003.md) |
 | `mariadb_vector` | MariaDB with a native vector index | [Storage](STORE-004.md), [Search](SEARCH-004.md) |
 | `sqlite_buckets` | SQLite with PHP vector buckets | [Storage](STORE-005.md), [Search](SEARCH-005.md) |
 
@@ -56,13 +56,27 @@ Jet AI Search uses the Strategy pattern for the vector index. One site-wide back
 
 A fragment passed from indexing carries its post ID, post type, and numeric embedding. The parsed fragment metadata is described in [PARSE-001](PARSE-001.md). Each backend spec defines its representation, provisioning, and lookup algorithm. The same embedding model and dimensions apply to indexed and query vectors.
 
+## Target lifecycle
+
+The switching job builds the target only through these per-backend operations. Each backend spec defines how its storage meets them.
+
+| Operation | Required behavior |
+| --- | --- |
+| Prepare target | Create an empty target index for the current site, isolated from the backend's active index and from other sites. Never change the active backend ID or the source index. Report failure. A failed target can never be activated, and the next prepare yields an empty target. |
+| Target index | Provide the shared contract operations above, bound to the prepared target, so that the copy and coordinated writes land in the target only. |
+| Readiness status | Report `pending` (with a user-facing progress text), `ready`, or `failed` (with a safe reason). |
+| Activate target | Refuse unless readiness is `ready`. On success, the target becomes the index the backend's strategy uses. The active backend ID is published separately by the switching job. |
+
+The switching job checks readiness after the last batch and before activation. While readiness is `pending`, the switch stays pending and rechecks on each resumed request, with no time limit. `failed` is a terminal error.
+
 ## Acceptance criteria
 
 - [ ] The registry rejects unknown and duplicate IDs. The admin selector and server validation use the same registered options.
 - [ ] An existing site without a backend setting resolves to the existing MySQL scan index.
 - [ ] Indexing, search, statistics, and clear resolve the same active backend.
 - [ ] A failed switch preserves the previous selection and restores Enable. A readable source continues serving searches.
+- [ ] The switching job activates a target only after its readiness is `ready`. A `pending` target keeps the switch pending across resumed requests without a time limit, and a `failed` target ends the switch as a terminal error.
 
 ## Test plan
 
-Use a registry fixture with an available backend, an unavailable backend, a duplicate ID, and an unknown ID. Verify default resolution and exercise each shared index operation with a fake strategy. Copy a manually indexed post with auto-fetch disabled. Interrupt a batch, reopen the page and replay it. Interleave replacements, deletion and clear with the copy and verify the target matches the committed index at activation. Test an empty source, an unreadable source requiring confirmed recovery, and a terminal failure followed by a successful retry.
+Use a registry fixture with an available backend, an unavailable backend, a duplicate ID, and an unknown ID. Verify default resolution and exercise each shared index operation with a fake strategy. Copy a manually indexed post with auto-fetch disabled. Interrupt a batch, reopen the page and replay it. Interleave replacements, deletion and clear with the copy and verify the target matches the committed index at activation. Test an empty source, an unreadable source requiring confirmed recovery, and a terminal failure followed by a successful retry. Use a fake target whose readiness stays `pending` across several resumed requests, then turns `ready`, and another that turns `failed`. Check that activation happens only after `ready` and that `failed` ends the switch.
