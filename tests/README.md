@@ -59,6 +59,17 @@ php tests/bin/sqlite-http.php nginx
 
 See the [storage acceptance record](STORE-005-acceptance.md) for baseline and final results.
 
+## SQLite bucket retrieval verification
+
+The standalone SQLite command above also runs the search fixtures. With the disposable MySQL 9 server running, use a dedicated database ending in `_tests` for the WordPress cases and another for the benchmark. The WordPress cases use a controlled embedding, including an actual multisite check. The benchmark requires PHP 8.2 or later and up to 2 GiB of PHP memory.
+
+~~~sh
+JET_AI_SEARCH_TEST_DB_NAME=jet_ai_search_005_ms_tests WP_MULTISITE=1 vendor/bin/phpunit --do-not-cache-result --group search-005 --exclude-group slow
+JET_AI_SEARCH_TEST_DB_NAME=jet_ai_search_005_bench_tests vendor/bin/phpunit --do-not-cache-result --group slow --filter SqliteBucketsSearchBenchmarkTest
+~~~
+
+The benchmark seeds 1,000, 10,000, and 100,000 fragments in both strategies. It reports recall at 10 against `mysql_scan`, retrieval latency and peak PHP memory, plus candidate counts, bucket lookups, stopping radius and budget status. [Retrieval acceptance record](SEARCH-005-acceptance.md)
+
 ## MariaDB native vector verification
 
 Install the keg-only `mariadb@11.8` formula or set `MARIADB_VECTOR_BIN` to the path of a MariaDB 11.8 or later `mariadbd` binary. Use unused loopback ports and a temporary server state directory. The MySQL 9 and MariaDB 10.11 processes provide unsupported-probe fixtures. Port `13310` hosts the disposable WordPress install and the native vector integration tests.

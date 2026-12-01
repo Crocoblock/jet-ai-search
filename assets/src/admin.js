@@ -10,7 +10,11 @@ const {
 	SelectControl,
 	RangeControl,
 	FlexBlock,
-	Flex
+	Flex,
+	Modal,
+	Notice,
+	Dashicon,
+	CheckboxControl
 } = wp.components;
 
 const {
@@ -18,6 +22,403 @@ const {
 	Component,
 	Fragment
 } = wp.element;
+
+/**
+ * Adapter matrix (ADMIN-001). One row per registered adapter, in registry order.
+ * Long texts (probe reason, setup steps) open in a modal behind an (i) trigger.
+ */
+class AdapterMatrix extends Component {
+
+	constructor( props ) {
+
+		super( props );
+
+		this.state = {
+			snapshot: props.snapshot,
+			enabling: false,
+			error: '',
+			modal: null,
+			recovery: null,
+		};
+
+		this.stepTimer = null;
+
+	}
+
+	componentDidMount() {
+		// Reloading the page during a rebuild resumes the pending switch (ADMIN-001).
+		if ( this.state.snapshot && this.state.snapshot.pending ) {
+			this.scheduleStep( 0 );
+		}
+	}
+
+	componentWillUnmount() {
+		clearTimeout( this.stepTimer );
+	}
+
+	scheduleStep( delay ) {
+		clearTimeout( this.stepTimer );
+		this.stepTimer = setTimeout( () => this.step(), delay );
+	}
+
+	/**
+	 * Advance the pending switch in bounded server requests until it finishes or fails.
+	 */
+	step() {
+
+		this.request( { dispatch: 'vector_index.dispatch_switch_step' } ).then( ( response ) => {
+
+			const data = response.data || {};
+
+			if ( ! response.success ) {
+				this.setState( { error: this.errorMessage( data, 'The switch could not be resumed.' ) } );
+				this.refreshSnapshot();
+				return;
+			}
+
+			this.applySnapshot( data.vector_index );
+
+		} ).catch( () => {
+			// Network hiccup: the job keeps its checkpoint, so try again shortly.
+			this.scheduleStep( 5000 );
+		} );
+
+	}
+
+	applySnapshot( snapshot ) {
+
+		if ( ! snapshot ) {
+			return;
+		}
+
+		this.setState( { snapshot: snapshot } );
+
+		if ( snapshot.pending ) {
+			this.scheduleStep( 1000 );
+		}
+
+	}
+
+	request( data ) {
+		return wp.apiFetch( {
+			method: 'POST',
+			url: this.props.ajaxURL,
+			data: data,
+		} );
+	}
+
+	errorMessage( data, fallback ) {
+		if ( data && 'object' === typeof data && data.message ) {
+			return String( data.message );
+		}
+		if ( 'string' === typeof data && data ) {
+			return data;
+		}
+		return fallback;
+	}
+
+	refreshSnapshot() {
+		return this.request( { dispatch: 'vector_index.dispatch_snapshot' } ).then( ( response ) => {
+			if ( response.success && response.data && response.data.vector_index ) {
+				this.applySnapshot( response.data.vector_index );
+			}
+		} ).catch( () => {} );
+	}
+
+	enable( adapter, recovery ) {
+
+		this.setState( { enabling: adapter.id, error: '' } );
+
+		const data = {
+			dispatch: 'vector_index.dispatch_enable',
+			id: adapter.id,
+		};
+
+		if ( recovery ) {
+			data.recovery = recovery;
+		}
+
+		this.request( data ).then( ( response ) => {
+
+			const data = response.data || {};
+
+			if ( response.success ) {
+				this.setState( { enabling: false } );
+				this.applySnapshot( data.vector_index );
+				return;
+			}
+
+			if ( data.requires_recovery ) {
+				// The source index can't be read: ask for a confirmed rebuild scope (STORE-001).
+				this.setState( {
+					enabling: false,
+					recovery: {
+						id: adapter.id,
+						message: this.errorMessage( data, '' ),
+						selected: [],
+					},
+				} );
+				if ( data.vector_index ) {
+					this.setState( { snapshot: data.vector_index } );
+				}
+				return;
+			}
+
+			this.setState( {
+				enabling: false,
+				error: this.errorMessage( data, 'The adapter could not be enabled.' ),
+			} );
+
+			if ( data.vector_index ) {
+				this.setState( { snapshot: data.vector_index } );
+			} else {
+				this.refreshSnapshot();
+			}
+
+		} ).catch( ( error ) => {
+			this.setState( {
+				enabling: false,
+				error: ( error && error.message ) ? error.message : 'The adapter could not be enabled.',
+			} );
+			this.refreshSnapshot();
+		} );
+
+	}
+
+	adapterName( id ) {
+		const adapter = ( this.state.snapshot.adapters || [] ).find( ( item ) => item.id === id );
+		return adapter ? adapter.name : id;
+	}
+
+	infoButton( label, modal ) {
+		return <Button
+			icon="info-outline"
+			label={ label }
+			showTooltip={ true }
+			isSmall={ true }
+			className="jet-ai-search-matrix__info"
+			onClick={ () => this.setState( { modal: modal } ) }
+		/>;
+	}
+
+	renderModal() {
+
+		const modal = this.state.modal;
+
+		if ( ! modal ) {
+			return null;
+		}
+
+		return <Modal
+			title={ modal.title }
+			onRequestClose={ () => this.setState( { modal: null } ) }
+			className="jet-ai-search-matrix__modal"
+		>
+			{ modal.steps && <ol className="jet-ai-search-matrix__steps">
+				{ modal.steps.map( ( step, index ) => <li key={ index }>{ step }</li> ) }
+			</ol> }
+			{ modal.text && <p className="jet-ai-search-matrix__text">{ modal.text }</p> }
+		</Modal>;
+
+	}
+
+	toggleRecoveryType( postType ) {
+
+		const recovery = this.state.recovery;
+		const selected = recovery.selected.includes( postType )
+			? recovery.selected.filter( ( item ) => item !== postType )
+			: [ ...recovery.selected, postType ];
+
+		this.setState( { recovery: { ...recovery, selected: selected } } );
+
+	}
+
+	renderRecoveryModal() {
+
+		const recovery = this.state.recovery;
+
+		if ( ! recovery ) {
+			return null;
+		}
+
+		const postTypes = this.props.postTypes || [];
+		const labels    = postTypes
+			.filter( ( postType ) => recovery.selected.includes( postType.value ) )
+			.map( ( postType ) => postType.label );
+
+		return <Modal
+			title={ 'Rebuild ' + this.adapterName( recovery.id ) + ' from WordPress posts' }
+			onRequestClose={ () => this.setState( { recovery: null } ) }
+			className="jet-ai-search-matrix__modal"
+		>
+			{ recovery.message && <p className="jet-ai-search-matrix__text">{ recovery.message }</p> }
+			<p className="jet-ai-search-matrix__text">
+				The new index will be built from the current published, non-password-protected posts of the selected types.
+				This generates fresh embeddings through the Open AI API, so it uses API credits, and the new index can contain different posts than the current one.
+				The current adapter stays enabled until the new index is ready.
+			</p>
+			<div className="jet-ai-search-matrix__scope">
+				{ postTypes.map( ( postType ) => <CheckboxControl
+					key={ postType.value }
+					label={ postType.label }
+					checked={ recovery.selected.includes( postType.value ) }
+					onChange={ () => this.toggleRecoveryType( postType.value ) }
+				/> ) }
+			</div>
+			{ labels.length > 0 && <p className="jet-ai-search-matrix__text">
+				Scope: { labels.join( ', ' ) }.
+			</p> }
+			<Flex justify="flex-end">
+				<Button
+					variant="tertiary"
+					onClick={ () => this.setState( { recovery: null } ) }
+				>Cancel</Button>
+				<Button
+					variant="primary"
+					disabled={ ! recovery.selected.length }
+					onClick={ () => {
+						const adapter = ( this.state.snapshot.adapters || [] ).find( ( item ) => item.id === recovery.id );
+						this.setState( { recovery: null } );
+						if ( adapter ) {
+							this.enable( adapter, recovery.selected );
+						}
+					} }
+				>Rebuild and enable</Button>
+			</Flex>
+		</Modal>;
+
+	}
+
+	renderRow( adapter, activeId, pending ) {
+
+		const isEnabled = adapter.id === activeId;
+		const steps     = Array.isArray( adapter.setup_instructions ) ? adapter.setup_instructions : [];
+		const canEnable = adapter.supported && ! isEnabled && ! pending && ! this.state.enabling;
+		const isBusy    = this.state.enabling === adapter.id || ( pending && pending.id === adapter.id );
+
+		return <tr key={ adapter.id }>
+			<td>
+				<strong>{ adapter.name }</strong>
+				{ adapter.description && <div className="jet-ai-search-matrix__desc">{ adapter.description }</div> }
+			</td>
+			<td>
+				{ adapter.supported ? 'Yes' : <span className="jet-ai-search-matrix__inline">
+					No
+					{ this.infoButton( 'Why is ' + adapter.name + ' not supported?', {
+						title: adapter.name + ': not supported',
+						text: adapter.reason || 'The environment check did not report a reason.',
+					} ) }
+				</span> }
+			</td>
+			<td>
+				{ isEnabled ? <span className="jet-ai-search-matrix__inline">
+					Yes
+					{ ! adapter.supported && <span
+						role="img"
+						aria-label="Enabled adapter is unsupported"
+						title="Enabled adapter is unsupported"
+						className="jet-ai-search-matrix__warning"
+					><Dashicon icon="warning" /></span> }
+				</span> : 'No' }
+			</td>
+			<td>
+				{ steps.length ? <span className="jet-ai-search-matrix__inline">
+					{ steps.length } { 1 === steps.length ? 'step' : 'steps' }
+					{ this.infoButton( 'Setup instructions for ' + adapter.name, {
+						title: 'How to set up ' + adapter.name,
+						steps: steps,
+					} ) }
+				</span> : '—' }
+			</td>
+			<td>
+				<Button
+					variant="secondary"
+					disabled={ ! canEnable }
+					isBusy={ isBusy }
+					onClick={ () => this.enable( adapter ) }
+				>{ isEnabled ? 'Enabled' : ( isBusy ? 'Enabling...' : 'Enable' ) }</Button>
+			</td>
+		</tr>;
+
+	}
+
+	render() {
+
+		const snapshot  = this.state.snapshot || {};
+		const adapters  = Array.isArray( snapshot.adapters ) ? snapshot.adapters : [];
+		const pending   = snapshot.pending || null;
+		const lastError = snapshot.last_switch_error || null;
+
+		return <Card style={ { margin: "0 0 20px" } }>
+			<CardHeader>
+				<Heading level={ 3 }>Vector Index</Heading>
+			</CardHeader>
+			<CardBody>
+				{ pending && <Notice status="info" isDismissible={ false }>
+					Switching to { this.adapterName( pending.id ) }: { pending.status }
+				</Notice> }
+				{ lastError && ! pending && <Notice status="error" isDismissible={ false }>
+					Switching to { this.adapterName( lastError.id ) } failed: { lastError.message }
+				</Notice> }
+				{ this.state.error && <Notice
+					status="error"
+					onRemove={ () => this.setState( { error: '' } ) }
+				>{ this.state.error }</Notice> }
+				<table className="widefat striped jet-ai-search-matrix">
+					<thead>
+						<tr>
+							<th scope="col">Name</th>
+							<th scope="col">Is supported</th>
+							<th scope="col">Is enabled</th>
+							<th scope="col">Instructions how to setup</th>
+							<th scope="col">Enable</th>
+						</tr>
+					</thead>
+					<tbody>
+						{ adapters.map( ( adapter ) => this.renderRow( adapter, snapshot.active_id, pending ) ) }
+					</tbody>
+				</table>
+			</CardBody>
+			{ this.renderModal() }
+			{ this.renderRecoveryModal() }
+		</Card>;
+
+	}
+
+}
+
+const adminStyles = `
+.jet-ai-search-matrix th, .jet-ai-search-matrix td { vertical-align: middle; }
+.jet-ai-search-matrix th:nth-child(1) { width: 40%; }
+.jet-ai-search-matrix__desc { color: #646970; margin-top: 4px; }
+.jet-ai-search-matrix__inline { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+.jet-ai-search-matrix__info.components-button.has-icon { min-width: 24px; width: 24px; height: 24px; padding: 0; color: #2271b1; }
+.jet-ai-search-matrix__warning { color: #d63638; display: inline-flex; margin-left: 4px; }
+.jet-ai-search-matrix__modal { max-width: 640px; }
+.jet-ai-search-matrix__steps { margin: 0 0 0 1.4em; }
+.jet-ai-search-matrix__steps li { margin-bottom: 10px; line-height: 1.5; }
+.jet-ai-search-matrix__text { margin: 0 0 12px; line-height: 1.5; white-space: pre-line; }
+.jet-ai-search-matrix__scope { margin: 0 0 12px; }
+.jet-ai-search-matrix__scope > * + * { margin-top: 8px; }
+
+/* Own spacing: recent wp-components no longer add gaps between controls. */
+.jet-ai-search .components-card__header h3 { margin: 0; }
+.jet-ai-search .components-card__body > * + * { margin-top: 16px; }
+.jet-ai-search .components-card__body > div > .components-base-control + .components-base-control { margin-top: 16px; }
+.jet-ai-search .components-base-control,
+.jet-ai-search .components-base-control__field { margin-bottom: 0; }
+.jet-ai-search .components-base-control__label,
+.jet-ai-search .components-input-control__label { display: inline-block; margin-bottom: 8px; }
+.jet-ai-search .components-toggle-control .components-base-control__field label,
+.jet-ai-search .components-checkbox-control label { margin-bottom: 0; }
+.jet-ai-search .components-base-control__help { margin-top: 8px; margin-bottom: 0; }
+.jet-ai-search .components-card__footer { gap: 12px; flex-wrap: wrap; }
+.jet-ai-search .components-notice { margin: 0 0 16px; }
+.jet-ai-search .components-notice + table { margin-top: 0; }
+.jet-ai-search-matrix__modal .components-base-control,
+.jet-ai-search-matrix__modal .components-base-control__field { margin-bottom: 0; }
+.jet-ai-search-matrix__modal .components-flex { gap: 8px; margin-top: 16px; }
+`;
 
 class App extends Component {
 
@@ -255,6 +656,12 @@ class App extends Component {
 					>{ this.saveButtonLabel() }</Button>
 				</CardFooter>
 			</Card>
+			<style>{ adminStyles }</style>
+			<AdapterMatrix
+				snapshot={ this.props.vectorIndex }
+				ajaxURL={ this.ajaxURL() }
+				postTypes={ this.props.postTypes }
+			/>
 			<Flex
 				gap="20px"
 				align="stretch"
@@ -271,10 +678,13 @@ class App extends Component {
 							{ this.props.stats.length && <ul style={ { margin: 0 } }>
 								{ this.props.stats.map( ( item ) => {
 									return <li style={ { padding: '3px 0' } }>
-										{ item.label } - { item.fetched }/{ item.total }
+										{ item.label } - { null === item.fetched ? 'Unavailable' : item.fetched }/{ item.total }
 									</li> 
 								} ) }
 							</ul> }
+							{ this.props.statsError && <p style={ { margin: '8px 0 0', color: '#646970' } }>
+								{ this.props.statsError }
+							</p> }
 						</CardBody>
 						<CardFooter>
 							<Button
@@ -359,6 +769,8 @@ if ( controlEl ) {
 			data={ window.JetAISearchData.settings }
 			stats={ window.JetAISearchData.stats }
 			postTypes={ window.JetAISearchData.post_types }
+			statsError={ window.JetAISearchData.stats_error }
+			vectorIndex={ window.JetAISearchData.vector_index }
 		/>,
 		controlEl
 	);

@@ -23,6 +23,9 @@ class Index implements Index_Interface {
 	/** @var int|null Generation number when known. */
 	private $number;
 
+	/** @var string|null Validated site token, absent on a failed resolution. */
+	private $token;
+
 	/** @var \WP_Error|null Shared error for an unusable generation. */
 	private $unusable;
 
@@ -32,12 +35,14 @@ class Index implements Index_Interface {
 	 * @param PDO|null       $db Generation connection, absent on failure.
 	 * @param float[][][]    $planes Validated planes.
 	 * @param int|null       $number Generation identifier.
+	 * @param string|null    $token Validated site token, absent on failure.
 	 * @param \WP_Error|null $unusable Error returned by every operation when binding fails.
 	 */
-	public function __construct( ?PDO $db, array $planes, $number, ?\WP_Error $unusable = null ) {
+	public function __construct( ?PDO $db, array $planes, $number, ?string $token, ?\WP_Error $unusable = null ) {
 		$this->db = $db;
 		$this->planes = $planes;
 		$this->number = $number;
+		$this->token = $token;
 		$this->unusable = $unusable;
 	}
 
@@ -218,14 +223,14 @@ class Index implements Index_Interface {
 	}
 
 	/**
-	 * Return the retrieval status without issuing a SQLite statement.
+	 * Return ranked semantic hits from this generation's read snapshot.
 	 *
-	 * @param float[] $embedding Query embedding.
-	 * @param array   $options Shared search settings.
-	 * @return \WP_Error Unusable generation or semantic retrieval unavailable.
+	 * @param array $embedding Query vector in coordinate order.
+	 * @param array $options Post types, exclusive distance threshold and distinct post limit.
+	 * @return array|\WP_Error Hits, or a diagnostic for invalid input or an unsuccessful read.
 	 */
 	public function search( array $embedding, array $options = [] ) {
-		return $this->unusable ?? Database::error( 'search', __( 'Semantic search is not yet available for this backend.', 'jet-ai-search' ), 'SQLite bucket retrieval is not implemented', $this->number );
+		return $this->unusable ?? Search::run( $this->db, $this->token, $this->number, $embedding, $options );
 	}
 
 	/**

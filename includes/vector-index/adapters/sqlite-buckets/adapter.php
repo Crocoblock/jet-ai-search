@@ -85,7 +85,7 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 		$record = Storage::record();
 		$number = $this->live_number( $record );
 		$bound = $this->inspect( $record, $number, [ 'live' ], false, true );
-		return is_wp_error( $bound ) ? new Index( null, [], $number, $bound ) : new Index( $bound[0], $bound[1], $number );
+		return is_wp_error( $bound ) ? new Index( null, [], $number, null, $bound ) : new Index( $bound[0], $bound[1], $number, $record['token'] );
 	}
 
 	/**
@@ -187,7 +187,7 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 			return Database::unusable( 'record', 'target is not the latest recorded generation', $known );
 		}
 		$bound = $this->inspect( $record, $target, [ 'staging' ], false );
-		return is_wp_error( $bound ) ? $bound : new Index( $bound[0], $bound[1], $target );
+		return is_wp_error( $bound ) ? $bound : new Index( $bound[0], $bound[1], $target, $record['token'] );
 	}
 
 	/**

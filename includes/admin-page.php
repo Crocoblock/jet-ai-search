@@ -71,11 +71,12 @@ class Admin_Page {
 		);
 
 		wp_localize_script( 'jet-ai-search', 'JetAISearchData', [
-			'settings'   => Plugin::instance()->settings->get(),
-			'nonce'      => Plugin::instance()->dispatcher->create_nonce(),
-			'stats'      => Plugin::instance()->data->get_stats(),
-			'post_types' => Plugin::instance()->data->get_fetchable_post_types(),
-			'backends'   => Plugin::instance()->vector_index->get_admin_snapshot(),
+			'settings'     => Plugin::instance()->settings->get(),
+			'nonce'        => Plugin::instance()->dispatcher->create_nonce(),
+			'stats'        => Plugin::instance()->data->get_stats(),
+			'stats_error'  => Plugin::instance()->data->get_stats_error_message(),
+			'post_types'   => Plugin::instance()->data->get_fetchable_post_types(),
+			'vector_index' => Plugin::instance()->vector_index->get_vector_index_snapshot(),
 		] );
 
 	}

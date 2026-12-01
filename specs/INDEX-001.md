@@ -1,7 +1,7 @@
 ---
 id: INDEX-001
 type: index
-relationships: ["ADMIN-001", "PARSE-001", "STORE-001", "API-001"]
+relationships: ["ADMIN-001", "PARSE-001", "STORE-001", "API-001", "API-002"]
 implements_with: {"files": ["includes/data.php", "includes/auto-fetch.php"]}
 acceptance_criteria: ["Eleven eligible posts produce two chunks with done values 10 and 11.", "Disabling all auto-fetch types registers neither save nor deletion callbacks."]
 ---
@@ -10,8 +10,8 @@ acceptance_criteria: ["Eleven eligible posts produce two chunks with done values
 
 ## Status
 
-- Last updated: 2026-11-30
-- Related: [ADMIN-001 · Settings and index administration](ADMIN-001.md), [PARSE-001 · Post fragment extraction](PARSE-001.md), [STORE-001 · Vector index contract and backend registry](STORE-001.md), [API-001 · Embedding provider transport](API-001.md)
+- Last updated: 2026-12-01
+- Related: [ADMIN-001 · Settings and index administration](ADMIN-001.md), [PARSE-001 · Post fragment extraction](PARSE-001.md), [STORE-001 · Vector index contract and backend registry](STORE-001.md), [API-001 · Embedding provider transport](API-001.md), [API-002 · Configurable embedding dimension](API-002.md)
 
 ## Summary
 

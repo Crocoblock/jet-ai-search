@@ -326,9 +326,9 @@ class Sqlite_Operations_Scenarios extends Sqlite_Scenarios {
 		A::assertSame( [ 4, 4, 4 ], $db->query( 'SELECT COUNT(*) FROM memberships GROUP BY fragment_row_key ORDER BY fragment_row_key' )->fetchAll( \PDO::FETCH_COLUMN ) );
 	}
 
-	/** Check that the new search error reaches the existing anonymous keyword fallback. */
+	/** Check that an unusable index reaches the existing anonymous keyword fallback. */
 	private function wordpress_search() {
-		[ $index, , $generation ] = $this->live();
+		[ $index, $file, $generation ] = $this->live();
 		$plugin = Plugin::instance();
 		$existing_settings = get_option( $plugin->slug() );
 		$plugin->data = new class extends Data {
@@ -349,6 +349,7 @@ class Sqlite_Operations_Scenarios extends Sqlite_Scenarios {
 		$post = wp_insert_post( [ 'post_title' => $keyword, 'post_status' => 'publish' ], true );
 		A::assertIsInt( $post );
 		A::assertTrue( $index->replace_post_fragments( $post, Vectors::set( $post, 'post', 1, 77 ) ) );
+		Sqlite_Fixture::db( $file )->exec( 'DELETE FROM planes WHERE plane_set = 0 AND plane_index = 0' );
 		$errors = [];
 		$listen = static function ( $error ) use ( &$errors ) { $errors[] = $error; };
 		add_action( 'jet-ai-search/search-failed', $listen );
@@ -357,7 +358,7 @@ class Sqlite_Operations_Scenarios extends Sqlite_Scenarios {
 			A::assertSame( [ $post ], array_map( 'intval', $query->posts ) );
 			A::assertCount( 1, $errors );
 			Sqlite_Fixture::error( $errors[0], $generation );
-			A::assertStringContainsString( 'semantic search is not yet available for this backend', strtolower( $errors[0]->get_error_message() ) );
+			A::assertStringContainsString( 'planes', strtolower( $errors[0]->get_error_message() ) );
 			A::assertSame( $errors[0], $plugin->search_handler->get_last_error() );
 		} finally {
 			remove_action( 'jet-ai-search/search-failed', $listen );

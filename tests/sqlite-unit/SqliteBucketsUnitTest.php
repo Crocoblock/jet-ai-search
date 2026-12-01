@@ -141,8 +141,8 @@ class SqliteBucketsUnitTest extends TestCase {
 		Sqlite_Fixture::error( $adapter->create_index()->count_indexed_posts_by_type(), $generation );
 	}
 
-	/** AC-16 and AC-30. Validation and the retrieval stub issue no statements on the bound connection. */
-	public function test_validation_and_search_issue_no_statements(): void {
+	/** STORE-005 AC-16. Invalid replacement issues no statements on the bound connection. */
+	public function test_replacement_validation_issues_no_statements(): void {
 		$adapter = $this->adapter();
 		$generation = Sqlite_Fixture::prepare( $adapter, true );
 		$index = $adapter->create_index();
@@ -152,9 +152,6 @@ class SqliteBucketsUnitTest extends TestCase {
 		$bad = Vectors::set( 10, 'post', 2, 20 );
 		$bad[1]['embedding'][0] = '0.1';
 		Sqlite_Fixture::error( $index->replace_post_fragments( 10, $bad ), $generation );
-		$error = $index->search( Vectors::make( 100 ) );
-		Sqlite_Fixture::error( $error, $generation );
-		self::assertStringContainsString( 'semantic search is not yet available for this backend', strtolower( $error->get_error_message() ) );
 		self::assertSame( [], $pdo->statements );
 	}
 
@@ -202,52 +199,5 @@ class SqliteBucketsUnitTest extends TestCase {
 				return $this->last;
 			}
 		};
-	}
-}
-
-/** Real SQLite connection with statement recording and narrowly scripted failures. */
-class Tracing_Sqlite_Pdo extends \PDO {
-
-	/** @var string[] SQL attempted on this connection. */
-	public $statements = [];
-	/** @var string Fault for the current fixture. */
-	public $fault = '';
-
-	/** Open an existing fixture file using the same PDO flags and settings as the backend. */
-	public function __construct( string $path, bool $readonly ) {
-		$attribute = class_exists( \Pdo\Sqlite::class ) ? \Pdo\Sqlite::ATTR_OPEN_FLAGS : \PDO::SQLITE_ATTR_OPEN_FLAGS;
-		$flags = class_exists( \Pdo\Sqlite::class )
-			? ( $readonly ? \Pdo\Sqlite::OPEN_READONLY : \Pdo\Sqlite::OPEN_READWRITE )
-			: ( $readonly ? \PDO::SQLITE_OPEN_READONLY : \PDO::SQLITE_OPEN_READWRITE );
-		parent::__construct( 'sqlite:' . $path, null, null, [
-			$attribute => $flags,
-			\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION,
-		] );
-		parent::exec( 'PRAGMA foreign_keys = ON' );
-		parent::exec( 'PRAGMA busy_timeout = 5000' );
-	}
-
-	/** Record the SQL and simulate an incorrectly acquired second lock when requested. */
-	public function exec( string $statement ): int|false {
-		$this->statements[] = $statement;
-		if ( 'locking' === $this->fault && in_array( $statement, [ 'BEGIN IMMEDIATE', 'ROLLBACK' ], true ) ) {
-			return 0;
-		}
-		return parent::exec( $statement );
-	}
-
-	/** Record prepared SQL and let SQLite reject the scripted plane insert. */
-	public function prepare( string $query, array $options = [] ): \PDOStatement|false {
-		$this->statements[] = $query;
-		if ( 'planes' === $this->fault && preg_match( '/INSERT\s+INTO\s+planes\b/i', $query ) ) {
-			$query = 'INSERT INTO missing_fixture_table VALUES (1)';
-		}
-		return parent::prepare( $query, $options );
-	}
-
-	/** Record a query before sending it to SQLite. */
-	public function query( string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs ): \PDOStatement|false {
-		$this->statements[] = $query;
-		return parent::query( $query, $fetchMode, ...$fetchModeArgs );
 	}
 }

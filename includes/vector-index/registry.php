@@ -47,8 +47,28 @@ class Registry {
 	 */
 	private $active_indexes = [];
 
+	/**
+	 * @var Switch_Job|null
+	 */
+	private $switch_job = null;
+
 	public function __construct() {
 		$this->register_default_adapters();
+	}
+
+	/**
+	 * Backend switching job (STORE-001, "Switching adapters").
+	 *
+	 * @return Switch_Job
+	 */
+	public function switch_job() {
+
+		if ( null === $this->switch_job ) {
+			$this->switch_job = new Switch_Job( $this );
+		}
+
+		return $this->switch_job;
+
 	}
 
 	/**
@@ -148,11 +168,41 @@ class Registry {
 				sprintf( 'Configured vector index backend "%s" is not available.', $id )
 			);
 		} else {
-			$this->active_indexes[ $site ] = $adapter->create_index();
+			// Writes through the active strategy are coordinated with a pending switch.
+			$this->active_indexes[ $site ] = new Coordinated_Index( $adapter->create_index(), $id, $this->switch_job() );
 		}
 
 		return $this->active_indexes[ $site ];
 
+	}
+
+	/**
+	 * Build a backend's own strategy without caching or switch coordination.
+	 * Used by the switching job for the source and the newly published index.
+	 *
+	 * @param  string $id
+	 * @return Index_Interface|\WP_Error
+	 */
+	public function create_raw( $id ) {
+
+		$adapter = $this->get( $id );
+
+		if ( ! $adapter ) {
+			return new \WP_Error(
+				'jet_ai_search_index_unavailable',
+				sprintf( 'Configured vector index backend "%s" is not available.', $id )
+			);
+		}
+
+		return $adapter->create_index();
+
+	}
+
+	/**
+	 * Forget strategies resolved earlier in this request, after the active ID changed.
+	 */
+	public function flush() {
+		$this->active_indexes = [];
 	}
 
 	/**
@@ -203,6 +253,260 @@ class Registry {
 			'adapters' => $adapters,
 		];
 
+	}
+
+
+	/**
+	 * Adapter matrix snapshot for the settings page (ADMIN-001, "Extensibility").
+	 *
+	 * Lists registered adapters in registry order, including those whose probe fails.
+	 * Display data only: no factories, probe code, credentials or raw database errors.
+	 *
+	 * @return array {
+	 *     @type array       $adapters          Ordered rows: id, name, description, setup_instructions, supported, reason.
+	 *     @type string      $active_id         Effective site default.
+	 *     @type array|null  $pending           Pending switch: target id and user-facing status.
+	 *     @type array|null  $last_switch_error Failed target id and safe message.
+	 * }
+	 */
+	public function get_vector_index_snapshot() {
+
+		$adapters = [];
+
+		foreach ( $this->adapters as $id => $adapter ) {
+
+			$probe = $adapter->safe_probe();
+
+			$adapters[] = [
+				'id'                 => $id,
+				'name'               => (string) $adapter->get_name(),
+				'description'        => (string) $adapter->get_description(),
+				'setup_instructions' => array_values( array_map( 'strval', (array) $adapter->get_setup_instructions() ) ),
+				'supported'          => (bool) $probe['supported'],
+				'reason'             => $probe['supported'] ? '' : (string) $probe['reason'],
+			];
+
+		}
+
+		return [
+			'adapters'          => $adapters,
+			'active_id'         => $this->get_active_id(),
+			'pending'           => $this->get_pending_switch(),
+			'last_switch_error' => $this->get_last_switch_error(),
+		];
+
+	}
+
+	/**
+	 * Pending switch for the current site, or null.
+	 *
+	 * @return array|null { @type string $id, @type string $status }
+	 */
+	public function get_pending_switch() {
+		return $this->switch_job()->get_pending();
+	}
+
+	/**
+	 * Last terminal switch failure for the current site, or null.
+	 *
+	 * @return array|null { @type string $id, @type string $message }
+	 */
+	public function get_last_switch_error() {
+		return $this->switch_job()->get_last_error();
+	}
+
+	/**
+	 * Admin request: return the authoritative adapter matrix snapshot.
+	 *
+	 * @param array      $request
+	 * @param Dispatcher $dispatcher
+	 */
+	public function dispatch_snapshot( $request, $dispatcher ) {
+
+		$this->check_admin_request( $dispatcher );
+
+		wp_send_json_success( [ 'vector_index' => $this->get_vector_index_snapshot() ] );
+
+	}
+
+	/**
+	 * Admin request: advance the pending switch by one bounded step and return the snapshot.
+	 * The settings page calls it repeatedly while a switch is pending, including after a reload.
+	 *
+	 * @param array      $request
+	 * @param Dispatcher $dispatcher
+	 */
+	public function dispatch_switch_step( $request, $dispatcher ) {
+
+		$this->check_admin_request( $dispatcher );
+
+		$this->switch_job()->run();
+		$this->flush();
+
+		wp_send_json_success( [ 'vector_index' => $this->get_vector_index_snapshot() ] );
+
+	}
+
+	/**
+	 * Admin request: enable a registered adapter as the site default (ADMIN-001, STORE-001).
+	 *
+	 * Validates the target against the live registry and a fresh probe, so a stale
+	 * supported flag or unknown ID cannot authorize activation. The active ID changes
+	 * only when the switching job has built and activated the target. Ordinary settings
+	 * saves never reach this handler.
+	 *
+	 * Request: `id` (target backend ID) and, for a confirmed recovery rebuild, `recovery`
+	 * (list of fetchable post types).
+	 *
+	 * @param array      $request
+	 * @param Dispatcher $dispatcher
+	 */
+	public function dispatch_enable( $request, $dispatcher ) {
+
+		$this->check_admin_request( $dispatcher );
+
+		$request = is_array( $request ) ? $request : [];
+		$id      = ( isset( $request['id'] ) && is_string( $request['id'] ) ) ? $request['id'] : '';
+		$adapter = $this->get( $id );
+		$job     = $this->switch_job();
+
+		if ( ! $adapter ) {
+			$this->send_enable_error( __( 'This vector index backend is not registered.', 'jet-ai-search' ) );
+		}
+
+		$pending = $job->get_pending();
+
+		if ( null !== $pending ) {
+
+			if ( $pending['id'] !== $id ) {
+				$this->send_enable_error( __( 'Another switch is already in progress.', 'jet-ai-search' ) );
+			}
+
+			// Repeated request for the pending target: resume it and return its status.
+			$this->send_switch_progress();
+
+		}
+
+		if ( $id === $this->get_active_id() ) {
+			// Idempotent.
+			wp_send_json_success( [ 'vector_index' => $this->get_vector_index_snapshot() ] );
+		}
+
+		$probe = $adapter->safe_probe();
+
+		if ( ! $probe['supported'] ) {
+			$this->send_enable_error( $probe['reason'] ? $probe['reason'] : __( 'This vector index backend is not supported on this site.', 'jet-ai-search' ) );
+		}
+
+		if ( ! $adapter instanceof Target_Lifecycle ) {
+			$this->send_enable_error( __( 'This vector index backend cannot be switched to.', 'jet-ai-search' ) );
+		}
+
+		$mode  = Switch_Job::MODE_COPY;
+		$scope = [];
+
+		if ( ! $job->can_enumerate_source() ) {
+
+			$scope = $this->validate_recovery_scope( isset( $request['recovery'] ) ? $request['recovery'] : null );
+
+			if ( empty( $scope ) ) {
+				// The administrator has to confirm a rebuild from WordPress posts first.
+				wp_send_json_error( [
+					'message'           => __( 'The current index cannot be read, so it cannot be copied. Select the post types to rebuild the new index from published WordPress posts.', 'jet-ai-search' ),
+					'requires_recovery' => true,
+					'target'            => $id,
+					'vector_index'      => $this->get_vector_index_snapshot(),
+				] );
+			}
+
+			$mode = Switch_Job::MODE_RECOVERY;
+
+		}
+
+		$started = $job->start( $id, $mode, $scope );
+
+		if ( is_wp_error( $started ) ) {
+			$this->send_enable_error( $started->get_error_message() );
+		}
+
+		$this->send_switch_progress();
+
+	}
+
+	/**
+	 * Keep only fetchable post types from a recovery request.
+	 *
+	 * @param  mixed $requested
+	 * @return string[]
+	 */
+	private function validate_recovery_scope( $requested ) {
+
+		if ( ! is_array( $requested ) ) {
+			return [];
+		}
+
+		$fetchable = wp_list_pluck( \JET_AI_Search\Plugin::instance()->data->get_fetchable_post_types(), 'value' );
+		$scope     = [];
+
+		foreach ( $requested as $post_type ) {
+			if ( is_string( $post_type ) && in_array( $post_type, $fetchable, true ) && ! in_array( $post_type, $scope, true ) ) {
+				$scope[] = $post_type;
+			}
+		}
+
+		return $scope;
+
+	}
+
+	/**
+	 * Run one bounded step of the pending switch and answer with the refreshed matrix.
+	 * A switch that failed during this step answers with its diagnostic.
+	 */
+	private function send_switch_progress() {
+
+		$this->switch_job()->run();
+		$this->flush();
+
+		$snapshot = $this->get_vector_index_snapshot();
+
+		if ( null === $snapshot['pending'] && $snapshot['last_switch_error'] ) {
+			wp_send_json_error( [
+				'message'      => $snapshot['last_switch_error']['message'],
+				'vector_index' => $snapshot,
+			] );
+		}
+
+		wp_send_json_success( [ 'vector_index' => $snapshot ] );
+
+	}
+
+	/**
+	 * Stop the request unless the nonce is valid and the user can manage options.
+	 *
+	 * @param Dispatcher $dispatcher
+	 */
+	private function check_admin_request( $dispatcher ) {
+
+		if ( ! $dispatcher->verify_nonce() ) {
+			wp_send_json_error( [ 'message' => __( 'Link is expired. Reload page and try again', 'jet-ai-search' ) ] );
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( [ 'message' => __( 'Access denied', 'jet-ai-search' ) ] );
+		}
+
+	}
+
+	/**
+	 * Send an Enable failure with the refreshed matrix.
+	 *
+	 * @param string $message Safe, user-facing message.
+	 */
+	private function send_enable_error( $message ) {
+		wp_send_json_error( [
+			'message'      => $message,
+			'vector_index' => $this->get_vector_index_snapshot(),
+		] );
 	}
 
 }

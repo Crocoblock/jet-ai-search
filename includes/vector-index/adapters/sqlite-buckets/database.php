@@ -169,37 +169,52 @@ class Database {
 	 * @return array|\WP_Error Decoded planes, or a diagnostic for the first unusable part.
 	 */
 	public static function inspect( PDO $db, $token, $number ) {
-		$part = 'database';
 		try {
-			return self::transaction( $db, false, static function () use ( $db, $token, $number, &$part ) {
+			return self::transaction( $db, false, static function () use ( $db, $token, $number ) {
 				if ( 'wal' !== $db->query( 'PRAGMA journal_mode' )->fetchColumn() || ! self::has_schema( $db ) ) {
-					return self::unusable( $part, 'WAL mode or the required SQLite schema is missing', $number );
+					return self::unusable( 'database', 'WAL mode or the required SQLite schema is missing', $number );
 				}
-				$part = 'metadata';
-				$rows = array_map( [ self::class, 'integers' ], $db->query( 'SELECT schema_version, embedding_model, dimension, projection_version, plane_sets, planes_per_set, site_token, generation FROM metadata LIMIT 2' )
-					->fetchAll( PDO::FETCH_NUM ) );
-				if ( [ self::expected_metadata( $token, $number ) ] !== $rows ) {
-					return self::unusable( $part, 'metadata does not match this schema, model, projection or generation', $number );
-				}
-				$part = 'planes';
-				$rows = $db->query( 'SELECT plane_set, plane_index, coordinates, typeof(coordinates) FROM planes ORDER BY plane_set, plane_index LIMIT 49' )
-					->fetchAll( PDO::FETCH_NUM );
-				$planes = [];
-				if ( Planes::SETS * Planes::PER_SET !== count( $rows ) ) {
-					return self::unusable( $part, 'incorrect number of persisted planes', $number );
-				}
-				foreach ( array_map( [ self::class, 'integers' ], $rows ) as $offset => [ $set, $index, $blob, $type ] ) {
-					if ( intdiv( $offset, Planes::PER_SET ) !== $set || $offset % Planes::PER_SET !== $index || 'blob' !== $type ) {
-						return self::unusable( $part, 'invalid persisted plane identity or storage type', $number );
-					}
-					$decoded = Planes::decode( $blob );
-					if ( null === $decoded ) {
-						return self::unusable( $part, 'persisted plane has the wrong length or non-finite coordinates', $number );
-					}
-					$planes[ $set ][] = $decoded;
-				}
-				return $planes;
+				return self::read_projection( $db, $token, $number );
 			} );
+		} catch ( PDOException $failure ) {
+			return self::unusable( 'database', 'SQLite could not inspect the database', $number, $failure );
+		}
+	}
+
+	/**
+	 * Read and validate the generation metadata and persisted projection in the caller's snapshot.
+	 *
+	 * @param PDO    $db Generation connection in a read transaction.
+	 * @param string $token Expected site identifier.
+	 * @param int    $number Expected generation number.
+	 * @return array|\WP_Error Decoded planes or a diagnostic for invalid or unreadable data.
+	 */
+	public static function read_projection( PDO $db, $token, $number ) {
+		$part = 'metadata';
+		try {
+			$rows = array_map( [ self::class, 'integers' ], $db->query( 'SELECT schema_version, embedding_model, dimension, projection_version, plane_sets, planes_per_set, site_token, generation FROM metadata LIMIT 2' )
+				->fetchAll( PDO::FETCH_NUM ) );
+			if ( [ self::expected_metadata( $token, $number ) ] !== $rows ) {
+				return self::unusable( $part, 'metadata does not match this schema, model, projection or generation', $number );
+			}
+			$part = 'planes';
+			$rows = $db->query( 'SELECT plane_set, plane_index, coordinates, typeof(coordinates) FROM planes ORDER BY plane_set, plane_index LIMIT 49' )
+				->fetchAll( PDO::FETCH_NUM );
+			$planes = [];
+			if ( Planes::SETS * Planes::PER_SET !== count( $rows ) ) {
+				return self::unusable( $part, 'incorrect number of persisted planes', $number );
+			}
+			foreach ( array_map( [ self::class, 'integers' ], $rows ) as $offset => [ $set, $index, $blob, $type ] ) {
+				if ( intdiv( $offset, Planes::PER_SET ) !== $set || $offset % Planes::PER_SET !== $index || 'blob' !== $type ) {
+					return self::unusable( $part, 'invalid persisted plane identity or storage type', $number );
+				}
+				$decoded = Planes::decode( $blob );
+				if ( null === $decoded ) {
+					return self::unusable( $part, 'persisted plane has the wrong length or non-finite coordinates', $number );
+				}
+				$planes[ $set ][] = $decoded;
+			}
+			return $planes;
 		} catch ( PDOException $failure ) {
 			return self::unusable( $part, 'SQLite could not inspect the ' . $part, $number, $failure );
 		}

@@ -1,7 +1,7 @@
 ---
 id: STORE-003
 type: storage
-relationships: ["STORE-001", "STORE-002", "ADMIN-001", "INDEX-001", "PARSE-001", "SEARCH-001", "SEARCH-003"]
+relationships: ["STORE-001", "STORE-002", "ADMIN-001", "INDEX-001", "PARSE-001", "SEARCH-001", "SEARCH-003", "API-002"]
 implements_with: {"files": ["includes/vector-index/adapters/mysql-vector/adapter.php", "includes/vector-index/adapters/mysql-vector/generations.php", "includes/vector-index/adapters/mysql-vector/index.php", "includes/vector-index/target-lifecycle.php", "includes/vector-index/registry.php"]}
 acceptance_criteria: ["AC-01 Registered descriptor", "AC-02 Read-only probe of a capable fresh server", "AC-03 Unsupported environments give a reason", "AC-04 Unusable live generation is reported, not hidden", "AC-05 Prepare an empty target generation", "AC-06 Readiness status", "AC-07 Failed provisioning keeps the current selection", "AC-08 Activation", "AC-09 Repeated replacement", "AC-10 Concurrent replacement of one post", "AC-11 Validation before commit", "AC-12 Injected write failure", "AC-13 Empty replacement and repeated deletion", "AC-14 Distinct counts by type", "AC-15 Clear", "AC-16 Export across page boundaries", "AC-17 Corrupt rows fail the batch", "AC-18 Consistent export of one post", "AC-19 Site and generation isolation", "AC-20 Bound values and trusted identifiers", "AC-21 Safe diagnostics", "AC-22 Old generations are kept", "AC-23 Saved distance capability", "AC-24 End-to-end switch", "AC-25 Caller's open transaction is never committed"]
 ---
@@ -19,6 +19,7 @@ acceptance_criteria: ["AC-01 Registered descriptor", "AC-02 Read-only probe of a
   - [ADMIN-001 · Settings and index administration](ADMIN-001.md): adapter matrix, Enable action and diagnostics display.
   - [INDEX-001 · Bulk indexing, statistics and post lifecycle](INDEX-001.md): callers of replace, delete, count and clear.
   - [PARSE-001 · Post fragment extraction](PARSE-001.md): fragment metadata.
+  - [API-002 · Configurable embedding dimension](API-002.md): D comes from the embedding dimension setting; a dimension mismatch is reported through the embedding status, not as an unusable generation.
 
 ---
 

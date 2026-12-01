@@ -50,6 +50,7 @@ class Plugin {
 		$this->search_handler = new Handle_Search();
 
 		$this->admin_page->register();
+		$this->vector_index->switch_job()->register_hooks();
 
 		add_action( 'init', function() {
 			new Auto_Fetch( $this->settings->get( 'auto_fetch' ) );

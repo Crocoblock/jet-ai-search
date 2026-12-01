@@ -1,7 +1,7 @@
 ---
 id: SEARCH-001
 type: search
-relationships: ["ADMIN-001", "API-001", "STORE-001", "SEARCH-002", "SEARCH-003", "SEARCH-004", "SEARCH-005"]
+relationships: ["ADMIN-001", "API-001", "STORE-001", "SEARCH-002", "SEARCH-003", "SEARCH-004", "SEARCH-005", "API-002"]
 implements_with: {"files": ["includes/handle-search.php"]}
 acceptance_criteria: ["A fragment exactly at the threshold is excluded.", "Several matching fragments yield one hit for the post.", "No semantic hits leave the original WordPress search in effect."]
 ---
@@ -10,8 +10,8 @@ acceptance_criteria: ["A fragment exactly at the threshold is excluded.", "Sever
 
 ## Status
 
-- Last updated: 2026-11-30
-- Related [STORE-001 · Vector index contract and backend registry](STORE-001.md), [SEARCH-002 · Stock MySQL search](SEARCH-002.md), [API-001 · Embedding provider transport](API-001.md)
+- Last updated: 2026-12-01
+- Related [STORE-001 · Vector index contract and backend registry](STORE-001.md), [SEARCH-002 · Stock MySQL search](SEARCH-002.md), [API-001 · Embedding provider transport](API-001.md), [API-002 · Configurable embedding dimension](API-002.md)
 
 ## Summary
 

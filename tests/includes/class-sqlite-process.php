@@ -6,9 +6,15 @@ use PHPUnit\Framework\Assert;
 /** Drive independent WordPress requests and synchronized SQLite workers. */
 class Sqlite_Process {
 
-	/** @return array Process and stdin, stdout and stderr handles. */
-	public static function start( array $arguments ) {
-		$command = array_merge( [ PHP_BINARY, dirname( __DIR__ ) . '/bin/sqlite-worker.php' ], $arguments );
+	/**
+	 * Start an isolated PHP fixture worker.
+	 *
+	 * @param array $arguments Command arguments after the worker script.
+	 * @param string $script Worker filename within the test bin directory.
+	 * @return array Process and stdin, stdout and stderr handles.
+	 */
+	public static function start( array $arguments, $script = 'sqlite-worker.php' ) {
+		$command = array_merge( [ PHP_BINARY, dirname( __DIR__ ) . '/bin/' . $script ], $arguments );
 		$process = proc_open(
 			$command,
 			[ [ 'pipe', 'r' ], [ 'pipe', 'w' ], [ 'pipe', 'w' ] ],
@@ -32,11 +38,17 @@ class Sqlite_Process {
 		fflush( $worker[1][0] );
 	}
 
-	/** @return mixed Decode the result, retaining the worker's assertion text on failure. */
-	public static function finish( array $worker ) {
+	/**
+	 * Decode the result and preserve the worker's assertion text on failure.
+	 *
+	 * @param array $worker Child process and its streams.
+	 * @param int $timeout Seconds to wait for the result.
+	 * @return mixed Decoded fixture result.
+	 */
+	public static function finish( array $worker, $timeout = 90 ) {
 		[ $process, $pipes ] = $worker;
 		fclose( $pipes[0] );
-		stream_set_timeout( $pipes[1], 90 );
+		stream_set_timeout( $pipes[1], $timeout );
 		$out = stream_get_contents( $pipes[1] );
 		if ( stream_get_meta_data( $pipes[1] )['timed_out'] ) {
 			proc_terminate( $process );

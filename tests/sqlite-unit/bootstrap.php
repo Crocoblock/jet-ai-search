@@ -134,3 +134,6 @@ $GLOBALS['wpdb'] = new class {
 };
 
 require dirname( __DIR__ ) . '/includes/class-sqlite-fixture.php';
+require dirname( __DIR__ ) . '/includes/class-tracing-sqlite-pdo.php';
+require dirname( __DIR__ ) . '/includes/class-sqlite-process.php';
+require dirname( __DIR__ ) . '/includes/class-sqlite-search-fixtures.php';

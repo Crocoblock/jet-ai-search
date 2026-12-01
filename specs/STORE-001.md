@@ -1,7 +1,7 @@
 ---
 id: STORE-001
 type: storage
-relationships: ["CORE-001", "ADMIN-001", "INDEX-001", "PARSE-001", "SEARCH-001", "STORE-002", "STORE-003", "STORE-004", "STORE-005", "SEARCH-002"]
+relationships: ["CORE-001", "ADMIN-001", "INDEX-001", "PARSE-001", "SEARCH-001", "STORE-002", "STORE-003", "STORE-004", "STORE-005", "SEARCH-002", "API-002"]
 implements_with: {}
 acceptance_criteria: ["Only the four v1 backend IDs can be registered.", "Indexing and search resolve the same active backend.", "A failed rebuild leaves the previous backend active."]
 ---
@@ -10,8 +10,8 @@ acceptance_criteria: ["Only the four v1 backend IDs can be registered.", "Indexi
 
 ## Status
 
-- Last updated: 2026-11-30
-- Related [ADMIN-001 · Settings and index administration](ADMIN-001.md), [INDEX-001 · Bulk indexing, statistics and post lifecycle](INDEX-001.md), [SEARCH-001 · WordPress and JetSearch semantic search](SEARCH-001.md), [STORE-002 · Stock MySQL storage](STORE-002.md), [STORE-003 · MySQL native vector storage](STORE-003.md)
+- Last updated: 2026-12-01
+- Related [ADMIN-001 · Settings and index administration](ADMIN-001.md), [INDEX-001 · Bulk indexing, statistics and post lifecycle](INDEX-001.md), [SEARCH-001 · WordPress and JetSearch semantic search](SEARCH-001.md), [STORE-002 · Stock MySQL storage](STORE-002.md), [STORE-003 · MySQL native vector storage](STORE-003.md), [API-002 · Configurable embedding dimension](API-002.md)
 
 ## Summary
 

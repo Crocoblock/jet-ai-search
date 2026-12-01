@@ -2,6 +2,8 @@
 namespace JET_AI_Search\Vector_Index\Adapters\Mysql_Scan;
 
 use JET_AI_Search\Vector_Index\Adapter as Base_Adapter;
+use JET_AI_Search\Vector_Index\Registry;
+use JET_AI_Search\Vector_Index\Target_Lifecycle;
 
 // If this file is called directly, abort.
 if ( ! defined( 'WPINC' ) ) {
@@ -10,8 +12,17 @@ if ( ! defined( 'WPINC' ) ) {
 
 /**
  * Stock MySQL with PHP scanning backend descriptor (STORE-002, SEARCH-002).
+ *
+ * The backend has a single table per site, so it can only be a switch target while another
+ * backend is active. Its table is not in use then: preparing the target empties it and the
+ * switching job copies the current index into it.
  */
-class Adapter extends Base_Adapter {
+class Adapter extends Base_Adapter implements Target_Lifecycle {
+
+	/**
+	 * Identifier of the only target this backend offers.
+	 */
+	const TARGET = 1;
 
 	/**
 	 * @var DB|null
@@ -137,6 +148,86 @@ class Adapter extends Base_Adapter {
 
 	public function create_index() {
 		return new Index( $this->db() );
+	}
+
+	/**
+	 * Empty the site table for a switch back to mysql_scan. Refused while mysql_scan is active,
+	 * because then the table is the source index.
+	 *
+	 * @return int|\WP_Error
+	 */
+	public function prepare_target() {
+
+		$active = get_option( Registry::ACTIVE_OPTION, '' );
+		$active = ( is_string( $active ) && '' !== $active ) ? $active : Registry::DEFAULT_ID;
+
+		if ( $this->get_id() === $active ) {
+			return $this->target_error( __( 'Stock MySQL is the active index and cannot be prepared as a new one.', 'jet-ai-search' ) );
+		}
+
+		if ( ! $this->db()->create_table() ) {
+			return $this->target_error( __( 'Could not create the Stock MySQL index table.', 'jet-ai-search' ) );
+		}
+
+		$cleared = $this->create_index()->clear();
+
+		if ( is_wp_error( $cleared ) ) {
+			return $this->target_error( __( 'Could not empty the Stock MySQL index table.', 'jet-ai-search' ) );
+		}
+
+		return self::TARGET;
+
+	}
+
+	/**
+	 * @param  int $target
+	 * @return Index|\WP_Error
+	 */
+	public function get_target_index( $target ) {
+
+		if ( self::TARGET !== (int) $target || ! $this->db()->is_table_exists( true ) ) {
+			return $this->target_error( __( 'The Stock MySQL index table is missing.', 'jet-ai-search' ) );
+		}
+
+		return $this->create_index();
+
+	}
+
+	/**
+	 * @param  int $target
+	 * @return array
+	 */
+	public function get_target_status( $target ) {
+
+		if ( self::TARGET !== (int) $target || ! $this->db()->is_table_exists( true ) ) {
+			$reason = __( 'The Stock MySQL index table is missing.', 'jet-ai-search' );
+			return [ 'status' => 'failed', 'reason' => $reason, 'error' => $this->target_error( $reason ) ];
+		}
+
+		return [ 'status' => 'ready', 'progress' => '', 'reason' => '' ];
+
+	}
+
+	/**
+	 * The strategy always uses the site table, so a ready target needs no promotion.
+	 *
+	 * @param  int $target
+	 * @return true|\WP_Error
+	 */
+	public function activate_target( $target ) {
+
+		$status = $this->get_target_status( $target );
+
+		return 'ready' === $status['status'] ? true : $status['error'];
+
+	}
+
+	/**
+	 * @param  string $message Safe message.
+	 * @return \WP_Error
+	 */
+	private function target_error( $message ) {
+		return new \WP_Error( 'jet_ai_search_target_error', $message, [ 'backend' => 'mysql_scan' ] );
 	}
 
 }

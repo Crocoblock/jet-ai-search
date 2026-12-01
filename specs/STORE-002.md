@@ -1,7 +1,7 @@
 ---
 id: STORE-002
 type: storage
-relationships: ["STORE-001", "INDEX-001", "SEARCH-002"]
+relationships: ["STORE-001", "INDEX-001", "SEARCH-002", "API-002"]
 implements_with: {"files": ["includes/vector-index/adapters/mysql-scan/db.php", "includes/vector-index/adapters/mysql-scan/index.php", "includes/vector-index/transaction.php"]}
 acceptance_criteria: ["Existing stock MySQL rows remain usable.", "Two fragments for one post may coexist.", "An unsuccessful replacement preserves the previous rows.", "A caller's open transaction is never committed."]
 ---
@@ -11,7 +11,7 @@ acceptance_criteria: ["Existing stock MySQL rows remain usable.", "Two fragments
 ## Status
 
 - Last updated: 2026-12-01
-- Related [STORE-001 · Vector index contract and backend registry](STORE-001.md), [SEARCH-002 · Stock MySQL search](SEARCH-002.md)
+- Related [STORE-001 · Vector index contract and backend registry](STORE-001.md), [SEARCH-002 · Stock MySQL search](SEARCH-002.md), [API-002 · Configurable embedding dimension](API-002.md)
 
 ## Data model
 

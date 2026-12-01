@@ -1,7 +1,7 @@
 ---
 id: SEARCH-004
 type: search
-relationships: ["SEARCH-001", "SEARCH-002", "SEARCH-003", "STORE-001", "STORE-004", "ADMIN-001"]
+relationships: ["SEARCH-001", "SEARCH-002", "SEARCH-003", "STORE-001", "STORE-004", "ADMIN-001", "API-002"]
 implements_with: {}
 acceptance_criteria: ["AC-01 Native indexed retrieval", "AC-02 Ranked distinct hits", "AC-03 Post-type eligibility", "AC-04 Strict cutoff", "AC-05 Query precision", "AC-06 Crowded first window", "AC-07 Selective filter", "AC-08 Candidate rounds", "AC-09 Omitted and unlimited options", "AC-10 Invalid embedding", "AC-11 Empty results", "AC-12 Unavailable live generation", "AC-13 Lost or mismatched vector index", "AC-14 Failed retrieval statement", "AC-15 Invalid retrieved row", "AC-16 Safe SQL values", "AC-17 Site and generation isolation", "AC-18 Explicit staging strategy", "AC-19 Consistent read across rounds", "AC-20 WordPress ranking and fallback", "AC-21 Recall and latency measurements", "AC-22 Open caller transaction"]
 ---
@@ -19,6 +19,7 @@ acceptance_criteria: ["AC-01 Native indexed retrieval", "AC-02 Ranked distinct h
   - [STORE-001 · Vector index contract and backend registry](STORE-001.md) defines strategy resolution, the shared index interface and the target lifecycle.
   - [STORE-004 · MariaDB native vector index storage](STORE-004.md) defines the generations, table schema, vector index, and how an unusable live generation is detected.
   - [ADMIN-001 · Settings and index administration](ADMIN-001.md) defines the saved strictness and results limit.
+  - [API-002 · Configurable embedding dimension](API-002.md) makes D the generation's dimension from the embedding dimension setting. This spec's fixtures stay at 1536.
 
 ## Summary
 

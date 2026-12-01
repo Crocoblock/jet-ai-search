@@ -46,7 +46,9 @@ The value `public` creates a directory under the site's uploads base. Apache and
 location ^~ /wp-content/uploads/jet-ai-search- { deny all; }
 ```
 
-The backend stages an empty generation and preserves earlier files. An adapter switch can copy compatible embeddings into the new generation before activating it. The operation is exposed through the adapter lifecycle. The Settings → AI Search matrix and Enable workflow depend on the admin and switching implementations. When SQLite is active, WordPress uses its keyword results until SQLite semantic retrieval is available. [SQLite storage contract](specs/STORE-005.md) · [Switching contract](specs/STORE-001.md#switching-adapters)
+The backend stages an empty generation and preserves earlier files. An adapter switch can copy compatible embeddings into the new generation before activating it. The operation is exposed through the adapter lifecycle. The Settings → AI Search matrix and Enable workflow depend on the admin and switching implementations. [SQLite storage contract](specs/STORE-005.md) · [Switching contract](specs/STORE-001.md#switching-adapters)
+
+When SQLite is active, AI Search looks in nearby buckets in the live generation and scores the selected fragments by Euclidean distance. Each matching post appears once, ranked by its closest scored fragment. Results are approximate, so a relevant post can be missing. Every semantic hit matches the requested post types and is strictly within the strictness threshold. A results limit of zero returns all qualifying posts among the selected candidates. WordPress keeps its keyword results when retrieval fails or returns no usable post IDs. [SQLite retrieval contract](specs/SEARCH-005.md)
 
 To relocate private storage, stop site writes, copy every `jet-ai-search-*` file including any `-wal` files, then update `JET_AI_SEARCH_SQLITE_DIR`. In public mode, move the protected directory along with uploads. Keep the files and any backups private.
 

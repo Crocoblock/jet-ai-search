@@ -1,7 +1,7 @@
 ---
 id: SEARCH-003
 type: search
-relationships: ["SEARCH-001", "SEARCH-002", "STORE-001", "STORE-003", "ADMIN-001", "API-001"]
+relationships: ["SEARCH-001", "SEARCH-002", "STORE-001", "STORE-003", "ADMIN-001", "API-001", "API-002"]
 implements_with: {"files": ["includes/vector-index/adapters/mysql-vector/index.php", "includes/vector-index/adapters/mysql-vector/sql-search.php", "includes/handle-search.php"]}
 acceptance_criteria: ["AC-01 SQL path selection", "AC-02 PHP path selection", "AC-03 Exact ranked hits", "AC-04 Post-type eligibility", "AC-05 Strict cutoff", "AC-06 Query precision", "AC-07 Invalid embedding", "AC-08 Empty results", "AC-09 Bounded PHP reads", "AC-10 Live generation isolation", "AC-11 Unavailable generation", "AC-12 Corrupt embedding", "AC-13 Failed PHP read", "AC-14 Failed SQL ranking", "AC-15 Safe SQL values and identifiers", "AC-16 WordPress ranking", "AC-17 WordPress keyword fallback", "AC-18 Retrieval measurements", "AC-19 Omitted search options", "AC-20 Existing compatible vectors", "AC-21 Capability refresh after failure", "AC-22 Safe failure details", "AC-23 WordPress search arguments", "AC-24 Search failure action", "AC-25 Explicit staging strategy", "AC-26 Legacy unlimited search", "AC-27 Consistent paged search", "AC-28 Exact membership and order near rounding boundaries"]
 ---
@@ -10,7 +10,7 @@ acceptance_criteria: ["AC-01 SQL path selection", "AC-02 PHP path selection", "A
 
 ## Status
 
-- Last updated: 2026-11-30
+- Last updated: 2026-12-01
 - Related
   - [SEARCH-001 · Shared semantic search contract](SEARCH-001.md) defines ranking, search entry points and keyword fallback.
   - [SEARCH-002 · Stock MySQL and PHP scan retrieval](SEARCH-002.md) defines the exact reference scan.
@@ -18,6 +18,7 @@ acceptance_criteria: ["AC-01 SQL path selection", "AC-02 PHP path selection", "A
   - [STORE-003 · MySQL native vector storage](STORE-003.md) defines generations, vector encoding and capability detection.
   - [ADMIN-001 · Settings and index administration](ADMIN-001.md) defines the saved strictness and results limit.
   - [API-001 · Embedding provider transport](API-001.md) defines query embedding generation.
+  - [API-002 · Configurable embedding dimension](API-002.md) makes D the generation's dimension from the embedding dimension setting. This spec's fixtures stay at 1536.
 
 ## Summary
 

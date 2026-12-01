@@ -1,7 +1,7 @@
 ---
 id: STORE-004
 type: storage
-relationships: ["STORE-001", "STORE-002", "STORE-003", "ADMIN-001", "INDEX-001", "PARSE-001", "SEARCH-001", "SEARCH-004"]
+relationships: ["STORE-001", "STORE-002", "STORE-003", "ADMIN-001", "INDEX-001", "PARSE-001", "SEARCH-001", "SEARCH-004", "API-002"]
 implements_with: {}
 acceptance_criteria: ["AC-01 Registered descriptor", "AC-02 Read-only probe of a capable fresh server", "AC-03 Unsupported environments give a reason", "AC-04 Server identity and version parsing", "AC-05 Unusable live generation is reported, not hidden", "AC-06 Prepare an empty target generation", "AC-07 Readiness status", "AC-08 Failed provisioning keeps the current selection", "AC-09 Activation", "AC-10 Repeated replacement", "AC-11 Concurrent replacement of one post", "AC-12 Validation before commit", "AC-13 Injected write failure", "AC-14 Empty replacement and repeated deletion", "AC-15 Distinct counts by type", "AC-16 Clear", "AC-17 Export across page boundaries", "AC-18 Corrupt rows fail the batch", "AC-19 Consistent export of one post", "AC-20 Site and generation isolation", "AC-21 Bound values and trusted identifiers", "AC-22 Safe diagnostics", "AC-23 Old generations are kept", "AC-24 Copy from the stock index", "AC-25 Search before SEARCH-004", "AC-26 Caller's open transaction is never committed"]
 ---
@@ -20,6 +20,7 @@ acceptance_criteria: ["AC-01 Registered descriptor", "AC-02 Read-only probe of a
   - [ADMIN-001 · Settings and index administration](ADMIN-001.md): adapter matrix, Enable action and diagnostics display.
   - [INDEX-001 · Bulk indexing, statistics and post lifecycle](INDEX-001.md): callers of replace, delete, count and clear.
   - [PARSE-001 · Post fragment extraction](PARSE-001.md): fragment metadata.
+  - [API-002 · Configurable embedding dimension](API-002.md): D comes from the embedding dimension setting; a dimension mismatch is reported through the embedding status, not as an unusable generation.
 
 ---
 

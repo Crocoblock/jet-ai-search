@@ -1,7 +1,7 @@
 ---
 id: SEARCH-002
 type: search
-relationships: ["STORE-001", "STORE-002", "SEARCH-001"]
+relationships: ["STORE-001", "STORE-002", "SEARCH-001", "API-002"]
 implements_with: {"files": ["includes/handle-search.php"]}
 acceptance_criteria: ["The stock MySQL strategy scores candidates exactly in PHP.", "Post-type filters use prepared values.", "The backend returns the shared result format."]
 ---
@@ -10,8 +10,8 @@ acceptance_criteria: ["The stock MySQL strategy scores candidates exactly in PHP
 
 ## Status
 
-- Last updated: 2026-11-30
-- Related [STORE-002 · Stock MySQL storage](STORE-002.md), [SEARCH-001 · Shared semantic search contract](SEARCH-001.md)
+- Last updated: 2026-12-01
+- Related [STORE-002 · Stock MySQL storage](STORE-002.md), [SEARCH-001 · Shared semantic search contract](SEARCH-001.md), [API-002 · Configurable embedding dimension](API-002.md)
 
 ## Server-side contract
 

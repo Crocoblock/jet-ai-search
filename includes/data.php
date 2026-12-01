@@ -41,6 +41,13 @@ class Data {
 			];
 		}
 
+		if ( $this->stats_error ) {
+			// Unavailable counts are null; zero means a successful count (ADMIN-001).
+			foreach ( $result as $i => $row ) {
+				$result[ $i ]['fetched'] = null;
+			}
+		}
+
 		return $result;
 
 	}
@@ -72,6 +79,18 @@ class Data {
 	 */
 	public function get_stats_error() {
 		return $this->stats_error;
+	}
+
+	/**
+	 * Safe, user-facing reason for unavailable fetched counts, or an empty string.
+	 * Raw database errors stay out of the admin payload.
+	 *
+	 * @return string
+	 */
+	public function get_stats_error_message() {
+		return $this->stats_error
+			? __( 'The active vector index could not report fetched counts.', 'jet-ai-search' )
+			: '';
 	}
 
 	public function dispatch_clear( $request, $dispatcher ) {
@@ -197,12 +216,14 @@ class Data {
 	 *
 	 * @param  array $fragments Parsed fragments (see Post_Parser).
 	 * @param  int[] $post_ids  Posts whose index entries must be replaced, even with an empty set.
+	 * @param  Vector_Index\Index_Interface|null $index Index to write to. Defaults to the active index;
+	 *                                                  the switching job passes a target index.
 	 * @throws \Exception On embedding or index failure.
 	 */
-	public function write_embeddings( $fragments = [], $post_ids = [] ) {
+	public function write_embeddings( $fragments = [], $post_ids = [], $index = null ) {
 
 		$fragments = array_values( $fragments );
-		$index     = Plugin::instance()->vector_index->resolve();
+		$index     = $index ? $index : Plugin::instance()->vector_index->resolve();
 
 		if ( is_wp_error( $index ) ) {
 			throw new \Exception( $index->get_error_message() );
@@ -245,9 +266,10 @@ class Data {
 	 * Parse, embed and store the given posts.
 	 *
 	 * @param  \WP_Post[] $posts
+	 * @param  Vector_Index\Index_Interface|null $index Index to write to. Defaults to the active index.
 	 * @throws \Exception On embedding or index failure.
 	 */
-	public function index_posts( $posts = [] ) {
+	public function index_posts( $posts = [], $index = null ) {
 
 		$fragments = [];
 		$post_ids  = [];
@@ -257,7 +279,7 @@ class Data {
 			$fragments  = array_merge( $fragments, $this->fetch_post( $post ) );
 		}
 
-		$this->write_embeddings( $fragments, $post_ids );
+		$this->write_embeddings( $fragments, $post_ids, $index );
 
 	}
 

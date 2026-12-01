@@ -1,7 +1,7 @@
 ---
 id: SEARCH-005
 type: search
-relationships: ["SEARCH-001", "SEARCH-002", "SEARCH-003", "SEARCH-004", "STORE-001", "STORE-005", "ADMIN-001"]
+relationships: ["SEARCH-001", "SEARCH-002", "SEARCH-003", "SEARCH-004", "STORE-001", "STORE-005", "ADMIN-001", "API-002"]
 implements_with: {}
 acceptance_criteria: ["AC-01 Codes survive reopening the file", "AC-02 Bucket probe order", "AC-03 Completed-radius stop rule", "AC-04 Ranked distinct hits", "AC-05 Post-type eligibility", "AC-06 Strict cutoff", "AC-07 Query precision", "AC-08 Omitted and unlimited options", "AC-09 Candidate budget in an oversized bucket", "AC-10 Paging past duplicate memberships", "AC-11 Each candidate is read once in bounded batches", "AC-12 Indexed query plans", "AC-13 Selective filter", "AC-14 Empty results", "AC-15 Invalid embedding", "AC-16 Generation damaged after resolution", "AC-17 Corrupt candidate rows", "AC-18 Failed statements and lock timeout", "AC-19 Read-only search releases its lock", "AC-20 Consistent read across radii", "AC-21 Safe SQL values", "AC-22 Site and generation isolation", "AC-23 Explicit staging strategy", "AC-24 WordPress database untouched", "AC-25 WordPress ranking and fallback", "AC-26 Recall, latency and memory measurements"]
 ---
@@ -11,7 +11,7 @@ acceptance_criteria: ["AC-01 Codes survive reopening the file", "AC-02 Bucket pr
 ## Status
 
 - Last updated: 2026-12-01
-- Prerequisite: the `sqlite_buckets` backend from [STORE-005](STORE-005.md) must be implemented first, including the registered descriptor, per-site generations with persisted planes, bucket memberships written with every fragment, strategy resolution and the shared write operations. This spec adds retrieval only. Its fixtures are seeded through STORE-005's target lifecycle and `replace_post_fragments()`. Implementing it replaces STORE-005's interim `search()` behavior on a usable generation (the “not yet available” error checked by STORE-005's AC-30).
+- Prerequisite: the `sqlite_buckets` backend from [STORE-005](STORE-005.md) must be implemented first, including the registered descriptor, per-site generations with persisted planes, bucket memberships written with every fragment, strategy resolution and the shared write operations. This spec adds retrieval only. Its fixtures are seeded through STORE-005's target lifecycle and `replace_post_fragments()`.
 - Related:
   - [STORE-005 · SQLite storage for PHP vector buckets](STORE-005.md): generation files, file schema, planes, bucket memberships, the bucket-code bit rule, usable-generation checks, connections, locking and the error contract.
   - [SEARCH-001 · Shared semantic search contract](SEARCH-001.md): search input and output, entry points and keyword fallback.
@@ -19,6 +19,7 @@ acceptance_criteria: ["AC-01 Codes survive reopening the file", "AC-02 Bucket pr
   - [SEARCH-003 · MySQL native vector retrieval](SEARCH-003.md) and [SEARCH-004 · MariaDB native vector index retrieval](SEARCH-004.md): the same option handling, query precision and failure reporting on the other backends.
   - [STORE-001 · Vector index contract and backend registry](STORE-001.md): strategy resolution, the shared index interface and the target lifecycle.
   - [ADMIN-001 · Settings and index administration](ADMIN-001.md): the saved strictness and results limit.
+  - [API-002 · Configurable embedding dimension](API-002.md): D is the generation's dimension from the embedding dimension setting; this spec's fixtures stay at 1536.
 
 ---
 
@@ -221,7 +222,7 @@ Test levels:
 | AC-23 | WordPress integration | `get_target_index()` and active strategy `search()` | Live and staging generations from STORE-005's lifecycle. |
 | AC-24 | WordPress integration | `search()` on a resolved strategy | Scratch table created before `START TRANSACTION`. Record `$wpdb` queries during the call. Assert after `ROLLBACK`. |
 | AC-25 | WordPress integration | `pre_get_posts` | `sqlite_buckets` active, controlled embedding response, keyword-matching visible post. Inspect the arguments passed to `search()`, the returned posts, the failure action and `get_last_error()`. |
-| AC-25 | Manual QA | Settings → AI Search and the site search | On an authorized local site with PDO SQLite, an API key and `JET_AI_SEARCH_SQLITE_DIR` set, enable `sqlite_buckets`, fetch a test post type and search for an indexed post: it appears through semantic ranking. Set strictness to 0 and search for a literal keyword in a visible post: WordPress returns the keyword match. |
+| AC-25 | Manual QA | Settings → AI Search and the site search | On an authorized local test site with PDO SQLite, an API key and `JET_AI_SEARCH_SQLITE_DIR`, start with a live `sqlite_buckets` generation prepared and selected through the adapter lifecycle. Fetch a test post type in settings. Search for a related phrase that shares no query terms with an indexed post’s searchable WordPress text and verify that the post appears. Set strictness to zero and verify that a separate literal keyword search returns its matching visible post. Restore settings and remove the fixture posts and their index entries. |
 | AC-26 | Manual QA (slow benchmark) | Repeated `search()` on each backend | Seed each size into `sqlite_buckets` and `mysql_scan` on the disposable MySQL 9 server with the same corpus. Run the precomputed queries, filtered and unfiltered, after warmup. Record sizes, recall, candidates, lookups, stopping radius, budget hits, nearest-rank p50 and p95, and peak memory. |
 
 ---

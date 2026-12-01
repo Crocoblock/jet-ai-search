@@ -1,7 +1,7 @@
 ---
 id: ADMIN-001
 type: admin
-relationships: ["CORE-001", "INDEX-001", "SEARCH-001", "STORE-001"]
+relationships: ["CORE-001", "INDEX-001", "SEARCH-001", "STORE-001", "API-002"]
 implements_with: {"files": ["includes/admin-page.php", "includes/settings.php", "assets/src/admin.js", "assets/js/admin.js"]}
 acceptance_criteria: ["The adapter matrix reflects server registry and probe results.", "Enable persists the target as the site default only after activation succeeds.", "Both Update Settings buttons save the search settings.", "Confirming a successful clear reloads the page."]
 ---
@@ -10,8 +10,8 @@ acceptance_criteria: ["The adapter matrix reflects server registry and probe res
 
 ## Status
 
-- Last updated: 2026-11-30
-- Related: [CORE-001 · Plugin bootstrap and request dispatch](CORE-001.md), [INDEX-001 · Bulk indexing, statistics and post lifecycle](INDEX-001.md), [SEARCH-001 · Shared semantic search contract](SEARCH-001.md), [STORE-001 · Vector index contract and backend registry](STORE-001.md)
+- Last updated: 2026-12-01
+- Related: [CORE-001 · Plugin bootstrap and request dispatch](CORE-001.md), [INDEX-001 · Bulk indexing, statistics and post lifecycle](INDEX-001.md), [SEARCH-001 · Shared semantic search contract](SEARCH-001.md), [STORE-001 · Vector index contract and backend registry](STORE-001.md), [API-002 · Configurable embedding dimension](API-002.md)
 
 ## Summary
 
