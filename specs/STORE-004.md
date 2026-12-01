@@ -3,14 +3,14 @@ id: STORE-004
 type: storage
 relationships: ["STORE-001", "STORE-002", "STORE-003", "ADMIN-001", "INDEX-001", "PARSE-001", "SEARCH-001", "SEARCH-004"]
 implements_with: {}
-acceptance_criteria: ["AC-01 Registered descriptor", "AC-02 Read-only probe of a capable fresh server", "AC-03 Unsupported environments give a reason", "AC-04 Server identity and version parsing", "AC-05 Unusable live generation is reported, not hidden", "AC-06 Prepare an empty target generation", "AC-07 Readiness status", "AC-08 Failed provisioning keeps the current selection", "AC-09 Activation", "AC-10 Repeated replacement", "AC-11 Concurrent replacement of one post", "AC-12 Validation before commit", "AC-13 Injected write failure", "AC-14 Empty replacement and repeated deletion", "AC-15 Distinct counts by type", "AC-16 Clear", "AC-17 Export across page boundaries", "AC-18 Corrupt rows fail the batch", "AC-19 Consistent export of one post", "AC-20 Site and generation isolation", "AC-21 Bound values and trusted identifiers", "AC-22 Safe diagnostics", "AC-23 Old generations are kept", "AC-24 Copy from the stock index", "AC-25 Search before SEARCH-004"]
+acceptance_criteria: ["AC-01 Registered descriptor", "AC-02 Read-only probe of a capable fresh server", "AC-03 Unsupported environments give a reason", "AC-04 Server identity and version parsing", "AC-05 Unusable live generation is reported, not hidden", "AC-06 Prepare an empty target generation", "AC-07 Readiness status", "AC-08 Failed provisioning keeps the current selection", "AC-09 Activation", "AC-10 Repeated replacement", "AC-11 Concurrent replacement of one post", "AC-12 Validation before commit", "AC-13 Injected write failure", "AC-14 Empty replacement and repeated deletion", "AC-15 Distinct counts by type", "AC-16 Clear", "AC-17 Export across page boundaries", "AC-18 Corrupt rows fail the batch", "AC-19 Consistent export of one post", "AC-20 Site and generation isolation", "AC-21 Bound values and trusted identifiers", "AC-22 Safe diagnostics", "AC-23 Old generations are kept", "AC-24 Copy from the stock index", "AC-25 Search before SEARCH-004", "AC-26 Caller's open transaction is never committed"]
 ---
 
 # STORE-004. MariaDB native vector index storage
 
 ## Status
 
-- Last updated: 2026-11-30
+- Last updated: 2026-12-01
 - Related:
   - [STORE-001 · Vector index contract and backend registry](STORE-001.md): registry, shared index contract, target lifecycle and switching protocol.
   - [STORE-002 · Stock MySQL and PHP scan storage](STORE-002.md): the default `mysql_scan` backend, whose export format this backend matches.
@@ -154,6 +154,14 @@ This backend implements the [target lifecycle in STORE-001](STORE-001.md#target-
 - **Readiness status.** MariaDB maintains the vector index during each write, so readiness needs no build step. A prepared generation is `ready` when all of these hold: its metadata state is `staging` or `live`; its schema version, model and dimension match the current schema version and embedding model; its table exists; and the table's vector index is on `embedding` and uses the Euclidean metric. Otherwise it is `failed`, with a safe reason naming the first problem in that order: missing metadata or a `provisioning` or `failed` state; a schema version, model or dimension mismatch (naming which); a missing table; a missing or non-Euclidean vector index. Readiness therefore applies the same metadata and index rules as the [usable live generation](#usable-live-generation), so a generation that would be unusable once live is never `ready`. For example, a plugin update that changes the embedding model while a switch is pending makes its target `failed`, and a new Enable prepares a fresh generation. Readiness never fails because time has passed.
 - **Activate target.** Refused with a `WP_Error`, leaving all generations unchanged, unless the target is the most recently prepared generation, its state is `staging` and its readiness is `ready`. A metadata mismatch, `provisioning` or `failed` state, missing table or missing or non-Euclidean index therefore refuses activation. On success, in one transaction, the staging generation's metadata becomes `live` and the previous live generation of this site, if any, becomes `retired` and is left in place. From then on, a strategy resolved for `mariadb_vector` uses that generation. Activation does not change the active backend ID; STORE-001 publishes that.
 
+### Caller transactions
+
+`START TRANSACTION` implicitly commits a transaction that is already open on the connection. A plugin that saves a post inside its own transaction, which triggers auto-fetch and `replace_post_fragments()`, would otherwise have its unrelated writes committed by this backend and lose its ability to roll back.
+
+- Before replacement and activation start their transaction, the backend reads `@@in_transaction`. The value must be `0`. If it is not, or if the statement fails or a `query` filter cancels it, the operation returns a `WP_Error` and issues no `START TRANSACTION`, `COMMIT` or `ROLLBACK`. When a transaction is open, the safe message says that another transaction is open on this connection. The caller's work stays uncommitted, and auto-fetch reports the error through `jet-ai-search/index-failed` like any other failure.
+- Export and search run the same check before their snapshot, as specified with [SEARCH-004](SEARCH-004.md).
+- Single-statement operations (`delete_post`, an empty replacement, `clear` and counts) start no transaction. Inside a caller's transaction they join it and are rolled back with it.
+
 ### Strategy resolution
 
 `create_index()` binds the site's live generation. It never provisions. When `mariadb_vector` is active and its live generation is unusable, every shared operation returns a `WP_Error`. None returns an empty result in that case, and none creates a table.
@@ -250,6 +258,7 @@ Fixture notes: “capable MariaDB” means a disposable MariaDB 11.8 or later se
 - [ ] **AC-23 Old generations are kept:** Given site A has a staging generation left by a failed switch (with rows) and a live generation from an earlier period when `mariadb_vector` was active, while `mysql_scan` is active, when prepare runs again, then both earlier tables, their rows, indexes and metadata are unchanged, and the new staging generation is a different, empty table.
 - [ ] **AC-24 Copy from the stock index:** Given a site on `mysql_scan` with indexed posts of two types, when every batch from its `read_post_batch()` is written through a prepared `mariadb_vector` target's `replace_post_fragments()` and the target is activated, then the target's counts equal the source counts and its export returns every source post with equal metadata and float32-equal embeddings.
 - [ ] **AC-25 Search before SEARCH-004:** Given `mariadb_vector` active with a usable, populated live generation and SEARCH-004 not implemented, a direct `search()` with a valid embedding returns a `WP_Error`, not `[]`, and issues no database statement. Its message says semantic search is not yet available for this backend, and its data has the backend ID and generation number. An AI-eligible WordPress search with a visible keyword match returns the keyword results, fires `jet-ai-search/search-failed` once with that error and exposes it through `get_last_error()`.
+- [ ] **AC-26 Caller's open transaction is never committed:** Given a live generation where post 10 holds set A and post 11 holds set X, a ready staging generation, and a fixture connection that has started a transaction and inserted a row into a scratch table, when `replace_post_fragments(10, B)` or `activate_target(staging)` runs on that connection (one case per call), then the call returns a `WP_Error` whose message contains no SQL statement, table name, credential or raw server error text, with the backend ID `mariadb_vector` in its data. After the fixture rolls back, the scratch row is absent, post 10 still holds A, and the previous live generation is still live with the staging generation still `staging`. Given the same open transaction, `replace_post_fragments(10, [])` and `delete_post(11)` return `true`, and after the rollback posts 10 and 11 are unchanged. With no transaction open, the replacement and activation succeed.
 
 ---
 
@@ -278,6 +287,7 @@ Test levels:
 | AC-22 | PHP unit, MariaDB integration | Same as each referenced criterion | Assert on message text and on error data. |
 | AC-24 | MariaDB integration | `mysql_scan` export, target `replace_post_fragments()`, activate | `mysql_scan` and `mariadb_vector` on the same MariaDB test database with two post types. |
 | AC-25 | PHP unit, WordPress integration | `search()` on the live strategy; `pre_get_posts` | Unit: usable live strategy with the query log, a valid embedding. WordPress: a test install on the MariaDB server with `mariadb_vector` active, a controlled embedding response and a keyword-matching visible post. |
+| AC-26 | MariaDB integration | Replace, activate and delete on the fixture connection | Scratch table created before the caller's `START TRANSACTION`. Assert after the fixture's `ROLLBACK`. |
 
 ---
 

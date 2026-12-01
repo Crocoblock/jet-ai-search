@@ -98,6 +98,15 @@ class Index implements Index_Interface {
 	 */
 	private function write( $post_id, array $rows ) {
 		$db = $this->database->wpdb;
+		$refused = $this->database->refuse_open_transaction(
+			'replace',
+			__( 'Could not start writing the MariaDB vector index.', 'jet-ai-search' ),
+			__( 'The MariaDB vector index cannot be changed while another database transaction is open on this connection.', 'jet-ai-search' ),
+			$this->generation
+		);
+		if ( $refused ) {
+			return $refused;
+		}
 		if ( false === $db->query( 'START TRANSACTION' ) ) {
 			return $this->database->failure( 'replace', __( 'Could not start writing the MariaDB vector index.', 'jet-ai-search' ), $this->generation );
 		}

@@ -230,14 +230,23 @@ class Generations {
 	 * Atomically make a staging generation live and retire the previous live one.
 	 *
 	 * @param  int $generation
-	 * @return bool
+	 * @return true|string True on success, Transaction::OPEN when the caller has a transaction
+	 *                     open on this connection (nothing is changed or committed), or
+	 *                     Transaction::FAILED when a statement fails (the live record stays live).
 	 */
 	public function promote( $generation ) {
 
 		$wpdb = $this->wpdb;
 		$meta = $this->meta_table();
 
-		$wpdb->query( 'START TRANSACTION' );
+		$refusal = Transaction::prepare( $wpdb, Transaction::READ_WRITE );
+		if ( null !== $refusal ) {
+			return $refusal;
+		}
+
+		if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
+			return Transaction::FAILED;
+		}
 
 		$ok = false !== $wpdb->query( $wpdb->prepare( "UPDATE `$meta` SET state = %s WHERE state = %s", self::RETIRED, self::LIVE ) )
 			&& 1 === $wpdb->query( $wpdb->prepare( "UPDATE `$meta` SET state = %s WHERE generation = %d AND state = %s", self::LIVE, $generation, self::STAGING ) )
@@ -249,7 +258,7 @@ class Generations {
 			$wpdb->last_error = $error;
 		}
 
-		return $ok;
+		return $ok ? true : Transaction::FAILED;
 
 	}
 

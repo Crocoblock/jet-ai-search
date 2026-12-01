@@ -271,12 +271,22 @@ class Generations {
 	 *
 	 * @param int $generation Latest ready staging generation.
 	 * @param Database $database Site connection and error handling.
-	 * @return true|\WP_Error On database failure, the previous live record remains live.
+	 * @return true|\WP_Error On database failure, or when the caller has a transaction open on
+	 *                        this connection, the previous live record remains live.
 	 */
 	public function promote( $generation, Database $database ) {
 		$db = $this->wpdb;
 		$table = $this->metadata_table();
 		$message = __( 'Could not activate the MariaDB vector generation.', 'jet-ai-search' );
+		$refused = $database->refuse_open_transaction(
+			'activate',
+			$message,
+			__( 'The MariaDB vector generation cannot be activated while another database transaction is open on this connection.', 'jet-ai-search' ),
+			$generation
+		);
+		if ( $refused ) {
+			return $refused;
+		}
 		if ( false === $db->query( 'START TRANSACTION' ) ) {
 			return $database->failure( 'activate', $message, $generation );
 		}
