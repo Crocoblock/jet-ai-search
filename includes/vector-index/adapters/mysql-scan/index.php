@@ -1,6 +1,7 @@
 <?php
 namespace JET_AI_Search\Vector_Index\Adapters\Mysql_Scan;
 
+use JET_AI_Search\Data;
 use JET_AI_Search\Vector_Index\Index_Interface;
 use JET_AI_Search\Vector_Index\Transaction;
 
@@ -13,8 +14,24 @@ if ( ! defined( 'WPINC' ) ) {
  * Stock MySQL storage with exact PHP scan retrieval (STORE-002, SEARCH-002).
  *
  * This is the original plugin implementation moved behind the shared contract.
+ *
+ * The embedding dimension D of the table is kept in the autoloaded site option RECORD_OPTION,
+ * `{ dimension: int, complete: bool }` (API-002). Without a record, an empty or missing table is
+ * unbound and a table with rows is a legacy index at 1536.
  */
 class Index implements Index_Interface {
+
+	/**
+	 * Site option recording the table's dimension and whether its last rebuild finished.
+	 * Always read and written through the index's own connection, so it belongs to the same site
+	 * as the fragment table.
+	 */
+	const RECORD_OPTION = 'jet_ai_search_mysql_scan_dimension';
+
+	/**
+	 * Seconds to wait for the site's index lock (see with_lock()).
+	 */
+	const LOCK_TIMEOUT = 10;
 
 	/**
 	 * @var DB
@@ -58,6 +75,31 @@ class Index implements Index_Interface {
 
 		if ( empty( $fragments ) ) {
 			return $this->delete_post( $post_id );
+		}
+
+		// Clear may not run between validating against the record and committing the rows, or rows
+		// could outlive their record (API-002).
+		return $this->with_lock( function () use ( $post_id, $fragments ) {
+			return $this->write_post( $post_id, $fragments );
+		} );
+
+	}
+
+	/**
+	 * Validate and store one post's fragments. Runs under with_lock().
+	 *
+	 * @param  int   $post_id
+	 * @param  array $fragments Non-empty set.
+	 * @return true|\WP_Error
+	 */
+	private function write_post( $post_id, array $fragments ) {
+
+		// Validate every vector against the recorded D before any statement (API-002). The first
+		// non-empty write records D; it runs before SET TRANSACTION so it cannot consume it.
+		$valid = $this->validate_dimension( $fragments );
+
+		if ( is_wp_error( $valid ) ) {
+			return $valid;
 		}
 
 		// START TRANSACTION and the table's DDL would commit a transaction the caller left open
@@ -172,7 +214,8 @@ class Index implements Index_Interface {
 			return $this->db_error( 'Could not read indexed fragments.' );
 		}
 
-		$posts = [];
+		$posts     = [];
+		$dimension = null;
 
 		foreach ( (array) $rows as $row ) {
 
@@ -183,6 +226,17 @@ class Index implements Index_Interface {
 			}
 
 			$post_id = absint( $row['post_id'] );
+
+			if ( null === $dimension ) {
+				$dimension = $this->get_dimension();
+				if ( is_wp_error( $dimension ) ) {
+					return $dimension;
+				}
+			}
+
+			if ( count( $embedding ) !== $dimension ) {
+				return $this->length_error( $post_id, count( $embedding ), $dimension );
+			}
 
 			$posts[ $post_id ][] = [
 				'post_id'    => $post_id,
@@ -255,17 +309,26 @@ class Index implements Index_Interface {
 	 */
 	public function clear() {
 
-		if ( ! $this->db->is_table_exists() ) {
+		return $this->with_lock( function () {
+
+			if ( $this->db->is_table_exists() ) {
+
+				$table = $this->db->table();
+
+				if ( false === $this->wpdb()->query( "TRUNCATE TABLE `$table`" ) ) {
+					return $this->db_error( 'Could not clear the index.' );
+				}
+
+			}
+
+			// An empty table is unbound: the next write records its own D (API-002).
+			if ( ! $this->write_record( null ) ) {
+				return $this->db_error( 'Could not clear the embedding dimension of the search index.' );
+			}
+
 			return true;
-		}
 
-		$table = $this->db->table();
-
-		if ( false === $this->wpdb()->query( "TRUNCATE TABLE `$table`" ) ) {
-			return $this->db_error( 'Could not clear the index.' );
-		}
-
-		return true;
+		} );
 
 	}
 
@@ -283,6 +346,20 @@ class Index implements Index_Interface {
 
 		if ( empty( $embedding ) || ! $this->db->is_table_exists() ) {
 			return [];
+		}
+
+		$dimension = $this->get_dimension();
+
+		if ( is_wp_error( $dimension ) ) {
+			return $dimension;
+		}
+
+		if ( null === $dimension ) {
+			return [];
+		}
+
+		if ( count( $embedding ) !== $dimension ) {
+			return new \WP_Error( 'jet_ai_search_invalid_query', sprintf( 'The query embedding has %1$d numbers, but the index uses %2$d.', count( $embedding ), $dimension ) );
 		}
 
 		$wpdb  = $this->wpdb();
@@ -309,6 +386,10 @@ class Index implements Index_Interface {
 
 			if ( ! is_array( $vector ) || empty( $vector ) ) {
 				continue;
+			}
+
+			if ( count( $vector ) !== $dimension ) {
+				return $this->length_error( absint( $row->post_id ), count( $vector ), $dimension );
 			}
 
 			$distance = self::distance( $vector, $embedding );
@@ -348,6 +429,338 @@ class Index implements Index_Interface {
 
 		return $hits;
 
+	}
+
+	/**
+	 * {@inheritdoc}
+	 *
+	 * The recorded D; without a record, null for a missing or empty table and 1536 for a legacy table.
+	 * Writes nothing.
+	 */
+	public function get_dimension() {
+
+		$record = $this->get_record();
+
+		if ( is_wp_error( $record ) ) {
+			return $record;
+		}
+
+		if ( null !== $record ) {
+			return $record['dimension'];
+		}
+
+		$rows = $this->has_rows();
+
+		if ( is_wp_error( $rows ) ) {
+			return $rows;
+		}
+
+		return $rows ? Data::LEGACY_EMBEDDING_DIMENSION : null;
+
+	}
+
+	/**
+	 * {@inheritdoc}
+	 *
+	 * False only while the record marks an in-place rebuild that has not finished.
+	 */
+	public function is_complete() {
+
+		$record = $this->get_record();
+
+		if ( is_wp_error( $record ) ) {
+			return $record;
+		}
+
+		return null === $record ? true : $record['complete'];
+
+	}
+
+	/**
+	 * Record the table's dimension for a target rebuild (Target_Lifecycle prepare and activate).
+	 *
+	 * @param  int  $dimension
+	 * @param  bool $complete
+	 * @return bool
+	 */
+	public function set_record( $dimension, $complete ) {
+		return $this->write_record( [ 'dimension' => (int) $dimension, 'complete' => (bool) $complete ] );
+	}
+
+	/**
+	 * The validated dimension record.
+	 *
+	 * @return array|null|\WP_Error { dimension: int, complete: bool }, null when absent.
+	 */
+	private function get_record() {
+
+		$record = $this->read_record_value( false );
+
+		return is_wp_error( $record ) ? $record : $this->parse_record( $record );
+
+	}
+
+	/**
+	 * Validate a stored record value.
+	 *
+	 * @param  mixed $record
+	 * @return array|null|\WP_Error
+	 */
+	private function parse_record( $record ) {
+
+		if ( null === $record || false === $record ) {
+			return null;
+		}
+
+		if ( ! is_array( $record ) || ! isset( $record['dimension'] ) || null === Data::parse_dimension( $record['dimension'] ) ) {
+			return new \WP_Error( 'jet_ai_search_dimension_record', __( 'The Stock MySQL index has an unreadable embedding dimension record.', 'jet-ai-search' ), [ 'backend' => 'mysql_scan' ] );
+		}
+
+		return [ 'dimension' => (int) $record['dimension'], 'complete' => ! empty( $record['complete'] ) ];
+
+	}
+
+	/**
+	 * Whether the index uses WordPress's own connection, whose option cache it can share.
+	 *
+	 * @return bool
+	 */
+	private function is_wordpress_connection() {
+		return isset( $GLOBALS['wpdb'] ) && $this->wpdb() === $GLOBALS['wpdb'];
+	}
+
+	/**
+	 * Read the stored record value from this index's site.
+	 *
+	 * On WordPress's own connection the autoloaded option comes from the option cache, so a search
+	 * pays no query for it (API-002 performance). Another connection, or $fresh, reads the row.
+	 *
+	 * @param  bool $fresh Bypass the option cache.
+	 * @return mixed|\WP_Error Unserialized value, null when absent.
+	 */
+	private function read_record_value( $fresh ) {
+
+		if ( ! $fresh && $this->is_wordpress_connection() ) {
+			return get_option( self::RECORD_OPTION, null );
+		}
+
+		$wpdb = $this->wpdb();
+		$raw  = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::RECORD_OPTION ) );
+
+		if ( $wpdb->last_error ) {
+			return $this->db_error( 'Could not read the embedding dimension of the search index.' );
+		}
+
+		return null === $raw ? null : maybe_unserialize( $raw );
+
+	}
+
+	/**
+	 * Store or delete the record in this index's site options table.
+	 *
+	 * @param  array|null $record Null deletes it.
+	 * @return bool
+	 */
+	private function write_record( $record ) {
+
+		$wpdb = $this->wpdb();
+
+		if ( null === $record ) {
+			$result = $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s", self::RECORD_OPTION ) );
+		} else {
+			$result = $wpdb->query( $wpdb->prepare(
+				"INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'yes') ON DUPLICATE KEY UPDATE option_value = VALUES(option_value), autoload = 'yes'",
+				self::RECORD_OPTION,
+				maybe_serialize( $record )
+			) );
+		}
+
+		$this->forget_cached_record();
+
+		return false !== $result;
+
+	}
+
+	/**
+	 * Drop WordPress's cached copy after a direct write on its own connection.
+	 */
+	private function forget_cached_record() {
+		if ( $this->is_wordpress_connection() ) {
+			wp_cache_delete( self::RECORD_OPTION, 'options' );
+			wp_cache_delete( 'alloptions', 'options' );
+			wp_cache_delete( 'notoptions', 'options' );
+		}
+	}
+
+	/**
+	 * Run $work while holding the site's index lock.
+	 *
+	 * Replacements and Clear take it, so a Clear cannot fall between validating a replacement against
+	 * the dimension record and committing its rows. The lock is a MySQL named lock: it is not
+	 * transactional and never commits a caller's transaction.
+	 *
+	 * @param  callable $work Returns true or a WP_Error.
+	 * @return true|\WP_Error
+	 */
+	private function with_lock( callable $work ) {
+
+		$wpdb = $this->wpdb();
+		$lock = 'jet_ai_scan_' . md5( $wpdb->dbname . '.' . $this->db->table() );
+
+		if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $lock, self::LOCK_TIMEOUT ) ) ) {
+			return $this->db_error( 'Another change to the search index is in progress. Try again shortly.' );
+		}
+
+		try {
+			return $work();
+		} finally {
+			$wpdb->query( $wpdb->prepare( 'DO RELEASE_LOCK(%s)', $lock ) );
+		}
+
+	}
+
+	/**
+	 * Whether the table exists and holds at least one row. Read-only.
+	 *
+	 * @return bool|\WP_Error
+	 */
+	private function has_rows() {
+
+		if ( ! $this->db->is_table_exists() ) {
+			return false;
+		}
+
+		$wpdb  = $this->wpdb();
+		$table = $this->db->table();
+		$row   = $wpdb->get_var( "SELECT 1 FROM `$table` LIMIT 1" );
+
+		if ( $wpdb->last_error ) {
+			return $this->db_error( 'Could not read the search index.' );
+		}
+
+		return null !== $row;
+
+	}
+
+	/**
+	 * Check that every fragment has the table's D, recording D on the first non-empty write.
+	 *
+	 * Without a record, a legacy table (rows present) is recorded as 1536 and an empty one as the
+	 * fragments' D. The record is inserted only if absent, in one statement, then read back from the
+	 * database: of two concurrent first writers with different lengths, one fails here without writing.
+	 *
+	 * @param  array $fragments
+	 * @return true|\WP_Error
+	 */
+	private function validate_dimension( array $fragments ) {
+
+		$length = null;
+
+		foreach ( $fragments as $fragment ) {
+
+			if ( empty( $fragment['embedding'] ) || ! is_array( $fragment['embedding'] ) ) {
+				return new \WP_Error( 'jet_ai_search_invalid_fragment', 'Fragment has no embedding.' );
+			}
+
+			$count = count( $fragment['embedding'] );
+
+			if ( null !== $length && $count !== $length ) {
+				return new \WP_Error( 'jet_ai_search_invalid_fragment', 'Fragments of one post must have embeddings of the same length.' );
+			}
+
+			$length = $count;
+
+		}
+
+		$record = $this->get_record();
+
+		if ( is_wp_error( $record ) ) {
+			return $record;
+		}
+
+		if ( null === $record ) {
+
+			$rows = $this->has_rows();
+
+			if ( is_wp_error( $rows ) ) {
+				return $rows;
+			}
+
+			$dimension = $rows ? Data::LEGACY_EMBEDDING_DIMENSION : $length;
+
+			if ( null === Data::parse_dimension( $dimension ) ) {
+				return $this->invalid_length( $length );
+			}
+
+			$record = $this->insert_record( $dimension );
+
+			if ( is_wp_error( $record ) ) {
+				return $record;
+			}
+
+		}
+
+		return $length === $record['dimension'] ? true : $this->invalid_length( $length, $record['dimension'] );
+
+	}
+
+	/**
+	 * Insert the record unless one exists, then return the record actually stored.
+	 *
+	 * @param  int $dimension
+	 * @return array|\WP_Error
+	 */
+	private function insert_record( $dimension ) {
+
+		$wpdb  = $this->wpdb();
+		$value = maybe_serialize( [ 'dimension' => (int) $dimension, 'complete' => true ] );
+
+		$wpdb->query( $wpdb->prepare(
+			"INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'yes')",
+			self::RECORD_OPTION,
+			$value
+		) );
+
+		$this->forget_cached_record();
+
+		// Read back from the same site's table, past any cache: another writer may have won.
+		$stored = $this->read_record_value( true );
+
+		if ( is_wp_error( $stored ) ) {
+			return $stored;
+		}
+
+		$record = $this->parse_record( $stored );
+
+		return null === $record ? $this->db_error( 'Could not record the embedding dimension of the search index.' ) : $record;
+
+	}
+
+	/**
+	 * @param  int      $length
+	 * @param  int|null $dimension
+	 * @return \WP_Error
+	 */
+	private function invalid_length( $length, $dimension = null ) {
+		return new \WP_Error( 'jet_ai_search_invalid_fragment', null === $dimension
+			? sprintf( 'Embeddings of %d numbers are not supported.', $length )
+			: sprintf( 'The embeddings have %1$d numbers, but the index uses %2$d.', $length, $dimension ) );
+	}
+
+	/**
+	 * A stored row whose vector length differs from the recorded D.
+	 *
+	 * @param  int $post_id
+	 * @param  int $length
+	 * @param  int $dimension
+	 * @return \WP_Error
+	 */
+	private function length_error( $post_id, $length, $dimension ) {
+		return new \WP_Error(
+			'jet_ai_search_malformed_vector',
+			sprintf( 'post %1$d has a stored embedding of %2$d numbers instead of %3$d', $post_id, $length, $dimension ),
+			[ 'backend' => 'mysql_scan', 'post_id' => $post_id ]
+		);
 	}
 
 	/**

@@ -28,10 +28,11 @@ class Search {
 	 * @param int    $number Expected generation number.
 	 * @param array  $embedding Query embedding in coordinate order.
 	 * @param array  $options Shared search options.
+	 * @param int    $dimension The bound generation's D.
 	 * @return array|\WP_Error Ranked hits or a diagnostic without partial results.
 	 */
-	public static function run( PDO $db, string $token, int $number, array $embedding, array $options ) {
-		$bytes = Planes::encode( $embedding );
+	public static function run( PDO $db, string $token, int $number, array $embedding, array $options, int $dimension ) {
+		$bytes = Planes::encode( $embedding, $dimension );
 		if ( null === $bytes ) {
 			return Database::error(
 				'invalid_embedding',
@@ -40,7 +41,7 @@ class Search {
 				$number
 			);
 		}
-		$query = Planes::decode( $bytes );
+		$query = Planes::decode( $bytes, $dimension );
 		foreach ( $query as $index => $coordinate ) {
 			if ( 0.0 === $coordinate ) {
 				$query[ $index ] = 0.0;
@@ -243,7 +244,7 @@ class Search {
 			if ( $id < 1 || ( $post_id !== $id && $post_id !== (string) $id ) || ( $types && ! in_array( $post_type, $types, true ) ) ) {
 				return false;
 			}
-			$vector = Planes::decode( $blob );
+			$vector = Planes::decode( $blob, count( $query ) );
 			if ( null === $vector ) {
 				return false;
 			}

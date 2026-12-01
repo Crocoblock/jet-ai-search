@@ -46,7 +46,7 @@ class MariaDBVectorWordPressSearchTest extends MariaDB_Vector_Test_Case {
 			 * @param string[] $inputs Text supplied by search.
 			 * @return float[][] One vector for this request.
 			 */
-			public function get_embeddings( array $inputs ) {
+			public function get_embeddings( array $inputs, $dimension = null ) {
 				return [ F::vector() ];
 			}
 		};

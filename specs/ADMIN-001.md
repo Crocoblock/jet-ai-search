@@ -55,7 +55,7 @@ The jet-ai-search option defaults to api_key="", mode="all", strictness=0.7, lim
 
 ## Server-side contract
 
-settings.dispatch_update checks nonce, capability and nonempty settings. Ordinary settings accept recognized keys, use defaults for omitted values, and are saved with autoload disabled. The dedicated Enable request sends the target ID with the admin AJAX nonce. The handler requires `manage_options`, validates the nonce, and applies the live registry and activation rules in STORE-001. The UI refreshes the authoritative snapshot after activation and while checking pending status. Ordinary settings saves cannot activate an adapter. Reads overlay saved values on defaults.
+settings.dispatch_update checks nonce, capability and nonempty settings. Ordinary settings accept recognized keys, use defaults for omitted values (except `embedding_dimension`, which keeps its resolved value and is validated as in [API-002](API-002.md)), and are saved with autoload disabled. The dedicated Enable request sends the target ID with the admin AJAX nonce. The handler requires `manage_options`, validates the nonce, and applies the live registry and activation rules in STORE-001. The UI refreshes the authoritative snapshot after activation and while checking pending status. Ordinary settings saves cannot activate an adapter. Reads overlay saved values on defaults.
 
 ## Extensibility
 

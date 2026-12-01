@@ -96,11 +96,11 @@ class Database {
 	 * @param int    $number Recorded generation number.
 	 * @throws \Throwable If the file cannot be provisioned.
 	 */
-	public static function provision( PDO $db, $token, $number ) {
+	public static function provision( PDO $db, $token, $number, $dimension ) {
 		if ( 'wal' !== $db->query( 'PRAGMA journal_mode = WAL' )->fetchColumn() ) {
 			throw new \RuntimeException( 'SQLite did not set WAL mode' );
 		}
-		self::transaction( $db, true, static function () use ( $db, $token, $number ) {
+		self::transaction( $db, true, static function () use ( $db, $token, $number, $dimension ) {
 			$db->exec( '
 				CREATE TABLE metadata (
 					id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -143,7 +143,7 @@ class Database {
 
 			$metadata = $db->prepare( 'INSERT INTO metadata (id, schema_version, embedding_model, dimension, projection_version, plane_sets, planes_per_set, site_token, generation)
 				VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)' );
-			foreach ( self::expected_metadata( $token, $number ) as $index => $value ) {
+			foreach ( self::expected_metadata( $token, $number, $dimension ) as $index => $value ) {
 				$metadata->bindValue( $index + 1, $value, is_int( $value ) ? PDO::PARAM_INT : PDO::PARAM_STR );
 			}
 			$metadata->execute();
@@ -153,7 +153,7 @@ class Database {
 				for ( $index = 0; $index < Planes::PER_SET; ++$index ) {
 					$insert->bindValue( 1, $set, PDO::PARAM_INT );
 					$insert->bindValue( 2, $index, PDO::PARAM_INT );
-					$insert->bindValue( 3, Planes::generate(), PDO::PARAM_LOB );
+					$insert->bindValue( 3, Planes::generate( $dimension ), PDO::PARAM_LOB );
 					$insert->execute();
 				}
 			}
@@ -194,8 +194,10 @@ class Database {
 		try {
 			$rows = array_map( [ self::class, 'integers' ], $db->query( 'SELECT schema_version, embedding_model, dimension, projection_version, plane_sets, planes_per_set, site_token, generation FROM metadata LIMIT 2' )
 				->fetchAll( PDO::FETCH_NUM ) );
-			if ( [ self::expected_metadata( $token, $number ) ] !== $rows ) {
-				return self::unusable( $part, 'metadata does not match this schema, model, projection or generation', $number );
+			// The generation's own D (API-002): any allowed dimension, whatever the current setting is.
+			$dimension = Data::parse_dimension( $rows[0][2] ?? null );
+			if ( null === $dimension || [ self::expected_metadata( $token, $number, $dimension ) ] !== $rows ) {
+				return self::unusable( $part, 'metadata does not match this schema, model, dimension, projection or generation', $number );
 			}
 			$part = 'planes';
 			$rows = $db->query( 'SELECT plane_set, plane_index, coordinates, typeof(coordinates) FROM planes ORDER BY plane_set, plane_index LIMIT 49' )
@@ -204,11 +206,18 @@ class Database {
 			if ( Planes::SETS * Planes::PER_SET !== count( $rows ) ) {
 				return self::unusable( $part, 'incorrect number of persisted planes', $number );
 			}
+			// Planes that all share one length other than 4 × D contradict the metadata, not each other.
+			$lengths = array_unique( array_map( static function ( $row ) {
+				return is_string( $row[2] ) ? strlen( $row[2] ) : -1;
+			}, $rows ) );
+			if ( 1 === count( $lengths ) && 4 * $dimension !== reset( $lengths ) ) {
+				return self::unusable( 'metadata', 'metadata dimension does not match the persisted planes', $number );
+			}
 			foreach ( array_map( [ self::class, 'integers' ], $rows ) as $offset => [ $set, $index, $blob, $type ] ) {
 				if ( intdiv( $offset, Planes::PER_SET ) !== $set || $offset % Planes::PER_SET !== $index || 'blob' !== $type ) {
 					return self::unusable( $part, 'invalid persisted plane identity or storage type', $number );
 				}
-				$decoded = Planes::decode( $blob );
+				$decoded = Planes::decode( $blob, $dimension );
 				if ( null === $decoded ) {
 					return self::unusable( $part, 'persisted plane has the wrong length or non-finite coordinates', $number );
 				}
@@ -281,13 +290,14 @@ class Database {
 	 *
 	 * @param string $token Expected site identifier.
 	 * @param int    $number Recorded generation.
+	 * @param int    $dimension The generation's D.
 	 * @return array Values in metadata column order.
 	 */
-	private static function expected_metadata( $token, $number ) {
+	private static function expected_metadata( $token, $number, $dimension ) {
 		return [
 			self::SCHEMA_VERSION,
 			Data::EMBEDDING_MODEL,
-			Data::EMBEDDING_DIMENSION,
+			(int) $dimension,
 			Planes::FORMAT,
 			Planes::SETS,
 			Planes::PER_SET,

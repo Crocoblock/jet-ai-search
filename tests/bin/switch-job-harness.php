@@ -40,6 +40,7 @@ class Fake_WPDB {
 	function prepare( $q, ...$args ) { if ( 1 === count( $args ) && is_array( $args[0] ) ) $args = $args[0]; $k = 'PREP#' . count( $this->prepared ); $this->prepared[ $k ] = [ $q, array_values( $args ) ]; return $k; }
 	private function un( $k ) { return isset( $this->prepared[ $k ] ) ? $this->prepared[ $k ] : [ $k, [] ]; }
 	function query( $k ) { list( $q, $a ) = $this->un( $k );
+		if ( 0 === strpos( $q, 'DO RELEASE_LOCK' ) ) return 1;
 		if ( 0 === strpos( $q, 'INSERT IGNORE INTO wp_options' ) ) { if ( array_key_exists( $a[0], $this->opts ) ) return 0; $this->opts[ $a[0] ] = $a[1]; return 1; }
 		if ( 0 === strpos( $q, 'DELETE FROM wp_options' ) ) { if ( isset( $this->opts[ $a[0] ] ) && $this->opts[ $a[0] ] === $a[1] ) { unset( $this->opts[ $a[0] ] ); return 1; } return 0; }
 		if ( 0 === strpos( $q, 'UPDATE wp_options' ) ) { if ( isset( $this->opts[ $a[1] ] ) && $this->opts[ $a[1] ] === $a[2] ) { $changed = $a[0] !== $a[2]; $this->opts[ $a[1] ] = $a[0]; return $changed ? 1 : 0; } return 0; } // MySQL counts changed rows only
@@ -50,6 +51,7 @@ class Fake_WPDB {
 		throw new Exception( 'get_results? ' . $q ); }
 	function get_var( $k ) { list( $q, $a ) = $this->un( $k );
 		if ( 0 === strpos( $q, 'SHOW TABLES' ) ) return isset( $this->tables[ $a[0] ] ) ? $a[0] : null;
+		if ( 0 === strpos( $q, 'SELECT GET_LOCK' ) ) return '1';
 		if ( false !== strpos( $q, 'COUNT(*)' ) ) return count( $this->scope( $a, 0 ) );
 		throw new Exception( 'get_var? ' . $q ); }
 	function get_col( $k ) { list( $q, $a ) = $this->un( $k ); $limit = array_pop( $a ); $after = array_pop( $a ); return array_slice( $this->scope( $a, $after ), 0, $limit ); }
@@ -62,6 +64,8 @@ $GLOBALS['posts'] = [];
 
 $root = $argv[1];
 foreach ( [ 'adapter', 'index-interface', 'target-lifecycle', 'registry', 'switch-log', 'coordinated-index', 'switch-job' ] as $f ) require $root . '/includes/vector-index/' . $f . '.php';
+// The job reads the job dimension through Data (API-002).
+require $root . '/includes/settings.php'; require $root . '/includes/data.php';
 
 use JET_AI_Search\Vector_Index as V;
 
@@ -74,6 +78,8 @@ class Fake_Index implements V\Index_Interface {
 	function count_indexed_posts_by_type() { return []; }
 	function clear() { if ( $this->s->broken ) return new WP_Error( 'x', 'broken' ); $this->s->posts = []; return true; }
 	function search( array $e, array $o = [] ) { return []; }
+	function get_dimension() { return null; }
+	function is_complete() { return true; }
 }
 class Fake_Adapter extends V\Adapter implements V\Target_Lifecycle {
 	public $id; public $live; public $targets = []; public $statuses = []; public $activations = 0;
@@ -81,9 +87,9 @@ class Fake_Adapter extends V\Adapter implements V\Target_Lifecycle {
 	function get_id() { return $this->id; } function get_name() { return $this->id; } function get_description() { return ''; }
 	function get_setup_instructions() { return []; } function probe() { return [ 'supported' => true ]; }
 	function create_index() { return new Fake_Index( $this->live ); }
-	function prepare_target() { $n = count( $this->targets ) + 1; $this->targets[ $n ] = new Store(); return $n; }
+	function prepare_target( $dimension = null, $replace_live = false ) { $n = count( $this->targets ) + 1; $this->targets[ $n ] = new Store(); return $n; }
 	function get_target_index( $t ) { return new Fake_Index( $this->targets[ $t ] ); }
-	function get_target_status( $t ) { return $this->statuses ? array_shift( $this->statuses ) : [ 'status' => 'ready' ]; }
+	function get_target_status( $t, $dimension = null ) { return $this->statuses ? array_shift( $this->statuses ) : [ 'status' => 'ready' ]; }
 	function activate_target( $t ) { if ( $t !== count( $this->targets ) ) return new WP_Error( 'x', 'not latest' ); $this->live = $this->targets[ $t ]; $this->activations++; return true; }
 }
 class Fake_Data { public $calls = 0;

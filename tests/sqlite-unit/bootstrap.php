@@ -58,6 +58,10 @@ function __( $message, $domain = '' ) {
 
 /** @return mixed Scripted option value or its supplied default. */
 function get_option( $key, $default = false ) {
+	// Suites written before API-002 run at D = 1536, as in tests/bootstrap.php.
+	if ( 'jet-ai-search' === $key && ! array_key_exists( $key, $GLOBALS['sqlite_fixture_options'] ) ) {
+		return [ 'embedding_dimension' => 1536 ];
+	}
 	return $GLOBALS['sqlite_fixture_options'][ $key ] ?? $default;
 }
 

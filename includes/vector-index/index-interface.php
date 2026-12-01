@@ -77,4 +77,22 @@ interface Index_Interface {
 	 */
 	public function search( array $embedding, array $options = [] );
 
+	/**
+	 * Embedding dimension D of the vectors the strategy is bound to (API-002).
+	 *
+	 * Read-only: never runs DDL and never writes options.
+	 *
+	 * @return int|null|\WP_Error Positive D; null when the index is unbound (it holds no vectors and
+	 *                            was never built for a D); WP_Error when the dimension cannot be read.
+	 */
+	public function get_dimension();
+
+	/**
+	 * Whether the index is complete (API-002). Only the live table of an interrupted in-place
+	 * rebuild (mysql_scan re-index) is incomplete.
+	 *
+	 * @return bool|\WP_Error
+	 */
+	public function is_complete();
+
 }

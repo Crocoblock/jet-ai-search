@@ -106,13 +106,25 @@ class Handle_Search {
 			return false;
 		}
 
+		// API-002: stored vectors of another dimension cannot answer; keep keyword search without
+		// embedding the query. `unavailable` follows the existing failure handling below.
+		$status = Plugin::instance()->data->get_embedding_status();
+
+		if ( in_array( $status['status'], [ Data::STATUS_REINDEX_REQUIRED, Data::STATUS_REINDEXING ], true ) ) {
+			return $this->fail( new \WP_Error(
+				'jet_ai_search_reindex_required',
+				__( 'AI search is paused until all content is re-indexed at the current embedding dimension.', 'jet-ai-search' )
+			) );
+		}
+
 		$index = Plugin::instance()->vector_index->resolve();
 
 		if ( is_wp_error( $index ) ) {
 			return $this->fail( $index );
 		}
 
-		$embeddings = Plugin::instance()->data->get_embeddings( [ $search ] );
+		// When search runs, the index D equals the setting (or the index is unbound and matches nothing).
+		$embeddings = Plugin::instance()->data->get_embeddings( [ $search ], $status['dimension'] );
 
 		if ( is_wp_error( $embeddings ) ) {
 			return $this->fail( $embeddings );

@@ -24,8 +24,25 @@ const {
 } = wp.element;
 
 /**
+ * Text of the Re-index required notice when the server gives no reason (API-002).
+ *
+ * @param {Object} embedding JetAISearchData.embedding snapshot.
+ * @return {string} Notice text with both dimensions filled in.
+ */
+function reindexRequiredText( embedding ) {
+	return 'The index was built with ' + embedding.index_dimension + ' dimensions, but the embedding dimension setting is '
+		+ embedding.dimension + '. AI search uses keyword search until you re-index all content.';
+}
+
+/**
  * Adapter matrix (ADMIN-001). One row per registered adapter, in registry order.
  * Long texts (probe reason, setup steps) open in a modal behind an (i) trigger.
+ *
+ * Also hosts the embedding-dimension re-index flow (API-002): the Re-index required notice,
+ * the Re-index all content selector and its progress, which reuse the switch job UI.
+ *
+ * Props: snapshot (vector_index), embedding (embedding snapshot), onEmbedding (receives newer
+ * embedding snapshots from server responses), ajaxURL, postTypes, stats, autoFetch.
  */
 class AdapterMatrix extends Component {
 
@@ -76,6 +93,7 @@ class AdapterMatrix extends Component {
 				return;
 			}
 
+			this.applyEmbedding( data.embedding );
 			this.applySnapshot( data.vector_index );
 
 		} ).catch( () => {
@@ -91,11 +109,107 @@ class AdapterMatrix extends Component {
 			return;
 		}
 
+		const previous = this.state.snapshot && this.state.snapshot.pending;
+
 		this.setState( { snapshot: snapshot } );
 
 		if ( snapshot.pending ) {
 			this.scheduleStep( 1000 );
+			return;
 		}
+
+		// A finished re-index changes every count: reload so statistics and the notice refresh (API-002).
+		if ( previous && 'reindex' === previous.kind && ! snapshot.last_switch_error ) {
+			window.location.reload();
+		}
+
+	}
+
+	/**
+	 * Pass a newer embedding snapshot from a server response up to the page.
+	 *
+	 * @param {Object|undefined} embedding
+	 */
+	applyEmbedding( embedding ) {
+		if ( embedding && this.props.onEmbedding ) {
+			this.props.onEmbedding( embedding );
+		}
+	}
+
+	/**
+	 * Post types the Re-index all content selector starts with: every type that has indexed posts
+	 * or auto-fetch enabled (API-002).
+	 *
+	 * @return {string[]}
+	 */
+	reindexPreselection() {
+		const stats     = this.props.stats || [];
+		const autoFetch = this.props.autoFetch || [];
+		return ( this.props.postTypes || [] )
+			.map( ( postType ) => postType.value )
+			.filter( ( type ) => autoFetch.includes( type ) || stats.some( ( item ) => item.slug === type && item.fetched > 0 ) );
+	}
+
+	/**
+	 * Open the post type selector for Re-index all content, preselected from current counts and the
+	 * last saved auto-fetch types (API-002), not from the values the page was loaded with.
+	 */
+	openReindex() {
+
+		const open = () => this.setState( {
+			error: '',
+			recovery: {
+				reindex: true,
+				id: this.state.snapshot.active_id,
+				message: '',
+				selected: this.reindexPreselection(),
+			},
+		} );
+
+		this.setState( { enabling: this.state.snapshot.active_id } );
+
+		const refresh = this.props.onRefreshStats ? this.props.onRefreshStats() : Promise.resolve();
+
+		refresh.catch( () => {} ).then( () => {
+			this.setState( { enabling: false } );
+			open();
+		} );
+
+	}
+
+	/**
+	 * Start the re-index job, then follow it with switch steps.
+	 *
+	 * @param {string[]} scope Confirmed post types.
+	 */
+	reindex( scope ) {
+
+		this.setState( { enabling: this.state.snapshot.active_id, error: '' } );
+
+		this.request( { dispatch: 'vector_index.dispatch_reindex', scope: scope } ).then( ( response ) => {
+
+			const data = response.data || {};
+
+			this.setState( { enabling: false } );
+			this.applyEmbedding( data.embedding );
+
+			if ( ! response.success ) {
+				this.setState( { error: this.errorMessage( data, 'The re-index could not be started.' ) } );
+			}
+
+			if ( data.vector_index ) {
+				this.applySnapshot( data.vector_index );
+			} else {
+				this.refreshSnapshot();
+			}
+
+		} ).catch( ( error ) => {
+			this.setState( {
+				enabling: false,
+				error: ( error && error.message ) ? error.message : 'The re-index could not be started.',
+			} );
+			this.refreshSnapshot();
+		} );
 
 	}
 
@@ -127,6 +241,21 @@ class AdapterMatrix extends Component {
 
 	enable( adapter, recovery ) {
 
+		const embedding = this.props.embedding || {};
+
+		// Vectors of another dimension can't be copied: confirm a rebuild from WordPress posts first (API-002).
+		if ( ! recovery && 'reindex_required' === embedding.status ) {
+			this.setState( {
+				error: '',
+				recovery: {
+					id: adapter.id,
+					message: 'The current vectors use a different embedding dimension, so the new backend is built from WordPress posts.',
+					selected: [],
+				},
+			} );
+			return;
+		}
+
 		this.setState( { enabling: adapter.id, error: '' } );
 
 		const data = {
@@ -141,6 +270,8 @@ class AdapterMatrix extends Component {
 		this.request( data ).then( ( response ) => {
 
 			const data = response.data || {};
+
+			this.applyEmbedding( data.embedding );
 
 			if ( response.success ) {
 				this.setState( { enabling: false } );
@@ -246,17 +377,22 @@ class AdapterMatrix extends Component {
 			.filter( ( postType ) => recovery.selected.includes( postType.value ) )
 			.map( ( postType ) => postType.label );
 
+		const embedding = this.props.embedding || {};
+
 		return <Modal
-			title={ 'Rebuild ' + this.adapterName( recovery.id ) + ' from WordPress posts' }
+			title={ recovery.reindex ? 'Re-index all content' : 'Rebuild ' + this.adapterName( recovery.id ) + ' from WordPress posts' }
 			onRequestClose={ () => this.setState( { recovery: null } ) }
 			className="jet-ai-search-matrix__modal"
 		>
 			{ recovery.message && <p className="jet-ai-search-matrix__text">{ recovery.message }</p> }
-			<p className="jet-ai-search-matrix__text">
+			{ recovery.reindex ? <p className="jet-ai-search-matrix__text">
+				Every published, non-password-protected post of the selected types is embedded again through the Open AI API at { embedding.dimension } dimensions, which uses API credits.
+				Posts of types you don't select will no longer be found by AI search.
+			</p> : <p className="jet-ai-search-matrix__text">
 				The new index will be built from the current published, non-password-protected posts of the selected types.
 				This generates fresh embeddings through the Open AI API, so it uses API credits, and the new index can contain different posts than the current one.
 				The current adapter stays enabled until the new index is ready.
-			</p>
+			</p> }
 			<div className="jet-ai-search-matrix__scope">
 				{ postTypes.map( ( postType ) => <CheckboxControl
 					key={ postType.value }
@@ -279,11 +415,13 @@ class AdapterMatrix extends Component {
 					onClick={ () => {
 						const adapter = ( this.state.snapshot.adapters || [] ).find( ( item ) => item.id === recovery.id );
 						this.setState( { recovery: null } );
-						if ( adapter ) {
+						if ( recovery.reindex ) {
+							this.reindex( recovery.selected );
+						} else if ( adapter ) {
 							this.enable( adapter, recovery.selected );
 						}
 					} }
-				>Rebuild and enable</Button>
+				>{ recovery.reindex ? 'Re-index' : 'Rebuild and enable' }</Button>
 			</Flex>
 		</Modal>;
 
@@ -293,7 +431,8 @@ class AdapterMatrix extends Component {
 
 		const isEnabled = adapter.id === activeId;
 		const steps     = Array.isArray( adapter.setup_instructions ) ? adapter.setup_instructions : [];
-		const canEnable = adapter.supported && ! isEnabled && ! pending && ! this.state.enabling;
+		const canEnable = adapter.supported && ! isEnabled && ! pending && ! this.state.enabling
+			&& 'reindexing' !== ( this.props.embedding || {} ).status;
 		const isBusy    = this.state.enabling === adapter.id || ( pending && pending.id === adapter.id );
 
 		return <tr key={ adapter.id }>
@@ -348,17 +487,31 @@ class AdapterMatrix extends Component {
 		const adapters  = Array.isArray( snapshot.adapters ) ? snapshot.adapters : [];
 		const pending   = snapshot.pending || null;
 		const lastError = snapshot.last_switch_error || null;
+		const embedding = this.props.embedding || {};
+		// A failed job whose target is the active backend was a re-index: no switch targets the active ID.
+		const reindexFailed = lastError && lastError.id === snapshot.active_id;
 
 		return <Card style={ { margin: "0 0 20px" } }>
 			<CardHeader>
 				<Heading level={ 3 }>Vector Index</Heading>
 			</CardHeader>
 			<CardBody>
+				{ 'reindex_required' === embedding.status && ! pending && <Notice status="warning" isDismissible={ false }>
+					<p style={ { margin: 0 } }>
+						<strong>Re-index required.</strong> { embedding.reason ? embedding.reason : reindexRequiredText( embedding ) }
+					</p>
+					<Button
+						variant="primary"
+						style={ { marginTop: '8px' } }
+						disabled={ !! this.state.enabling }
+						onClick={ () => this.openReindex() }
+					>Re-index all content</Button>
+				</Notice> }
 				{ pending && <Notice status="info" isDismissible={ false }>
-					Switching to { this.adapterName( pending.id ) }: { pending.status }
+					{ 'reindex' === pending.kind ? pending.status : <Fragment>Switching to { this.adapterName( pending.id ) }: { pending.status }</Fragment> }
 				</Notice> }
 				{ lastError && ! pending && <Notice status="error" isDismissible={ false }>
-					Switching to { this.adapterName( lastError.id ) } failed: { lastError.message }
+					{ reindexFailed ? 'Re-indexing failed' : 'Switching to ' + this.adapterName( lastError.id ) + ' failed' }: { lastError.message }
 				</Notice> }
 				{ this.state.error && <Notice
 					status="error"
@@ -420,13 +573,85 @@ const adminStyles = `
 .jet-ai-search-matrix__modal .components-flex { gap: 8px; margin-top: 16px; }
 `;
 
+/**
+ * Options of the Embedding dimension control, in ascending order (API-002).
+ */
+const dimensionOptions = [
+	{ label: '256', value: '256' },
+	{ label: '512 (default)', value: '512' },
+	{ label: '768', value: '768' },
+	{ label: '1024', value: '1024' },
+	{ label: '1536 (full)', value: '1536' },
+];
+
 class App extends Component {
 
 	constructor( props ) {
 
 		super( props );
-		this.state = { fetch_post_type: 'post', done: 0, total: 0, ...this.props.data };
+		this.state = {
+			fetch_post_type: 'post',
+			done: 0,
+			total: 0,
+			...this.props.data,
+			// Saved dimension, compared with the form value to show the inline warning (API-002).
+			saved_dimension: this.props.data.embedding_dimension,
+			// Auto-fetch types as last saved, for the re-index preselection.
+			saved_auto_fetch: this.props.data.auto_fetch || [],
+			embedding: this.props.embedding || {},
+			stats: this.props.stats || [],
+			stats_error: this.props.statsError || '',
+		};
 
+	}
+
+	/**
+	 * Replace the embedding snapshot with a newer one from the server.
+	 *
+	 * @param {Object} embedding
+	 */
+	setEmbedding( embedding ) {
+		this.setState( { embedding: embedding } );
+	}
+
+	/**
+	 * Reload the fetched-content statistics and the embedding snapshot from the server (API-002), so
+	 * the dimension warning and the re-index preselection see content fetched on this page.
+	 *
+	 * @return {Promise}
+	 */
+	refreshStats() {
+		return wp.apiFetch( {
+			method: 'POST',
+			url: this.ajaxURL(),
+			data: { dispatch: 'data.dispatch_stats' },
+		} ).then( ( response ) => {
+			if ( response.success && response.data ) {
+				this.setState( {
+					stats: response.data.stats,
+					stats_error: response.data.stats_error,
+					embedding: response.data.embedding,
+				} );
+			}
+		} );
+	}
+
+	/**
+	 * Why Fetch is disabled by the embedding status, or an empty string when it may run (API-002).
+	 *
+	 * @return {string}
+	 */
+	fetchBlockedReason() {
+		const embedding = this.state.embedding || {};
+		switch ( embedding.status ) {
+			case undefined:
+			case 'ready':
+				return '';
+			case 'reindex_required':
+				return 'Re-index all content before fetching: the index uses a different embedding dimension.';
+			default:
+				return embedding.reason || 'AI search is not available.';
+		}
 	}
 
 	ajaxURL() {
@@ -446,6 +671,7 @@ class App extends Component {
 					strictness: this.state.strictness,
 					limit: this.state.limit,
 					auto_fetch: this.state.auto_fetch,
+					embedding_dimension: this.state.embedding_dimension,
 				},
 			}
 		} ).then( ( response ) => {
@@ -454,6 +680,18 @@ class App extends Component {
 
 			if ( ! response.success ) {
 				alert( response.data );
+				return;
+			}
+
+			this.setState( { saved_auto_fetch: [ ...this.state.auto_fetch ] } );
+
+			// The save answers with the refreshed snapshot: it decides the warning and the notice (API-002).
+			if ( response.data && response.data.embedding ) {
+				this.setState( {
+					embedding: response.data.embedding,
+					saved_dimension: response.data.embedding.dimension,
+					embedding_dimension: response.data.embedding.dimension,
+				} );
 			}
 
 		} ).catch( ( error ) => {
@@ -513,6 +751,8 @@ class App extends Component {
 					done: 0,
 					total: 0 
 				} );
+				// The first fetch can bind the index: refresh counts and the snapshot.
+				this.refreshStats().catch( () => {} );
 			}
 		} ).catch( ( error ) => {
 			this.setState( { fetching: false } );
@@ -647,6 +887,22 @@ class App extends Component {
 							this.setState( { limit: parseInt( value, 10 ) } );
 						} }
 					/>
+					<SelectControl
+						label="Embedding dimension"
+						help="Fewer dimensions use less storage and make search faster, with slightly lower accuracy. Changing it requires re-indexing all content."
+						value={ String( this.state.embedding_dimension ) }
+						options={ dimensionOptions }
+						disabled={ 'reindexing' === this.state.embedding.status }
+						onChange={ ( value ) => {
+							this.setState( { embedding_dimension: parseInt( value, 10 ) } );
+						} }
+					/>
+					{ this.state.embedding_dimension !== this.state.saved_dimension
+						&& null !== this.state.embedding.index_dimension
+						&& undefined !== this.state.embedding.index_dimension
+						&& <Notice status="warning" isDismissible={ false } politeness="polite">
+						After saving the new dimension, you need to re-index all content. Until re-indexing finishes, AI search is off and searches use standard WordPress keyword search.
+					</Notice> }
 				</CardBody>
 				<CardFooter>
 					<Button
@@ -661,6 +917,11 @@ class App extends Component {
 				snapshot={ this.props.vectorIndex }
 				ajaxURL={ this.ajaxURL() }
 				postTypes={ this.props.postTypes }
+				stats={ this.state.stats }
+				autoFetch={ this.state.saved_auto_fetch }
+				embedding={ this.state.embedding }
+				onEmbedding={ ( embedding ) => this.setEmbedding( embedding ) }
+				onRefreshStats={ () => this.refreshStats() }
 			/>
 			<Flex
 				gap="20px"
@@ -672,18 +933,18 @@ class App extends Component {
 							<Heading level={ 3 }>Fetched Content Statistics</Heading>
 						</CardHeader>
 						<CardBody>
-							{ ! this.props.stats.length && <div>
+							{ ! this.state.stats.length && <div>
 								You not fetched any content yet.
 							</div> }
-							{ this.props.stats.length && <ul style={ { margin: 0 } }>
-								{ this.props.stats.map( ( item ) => {
+							{ this.state.stats.length && <ul style={ { margin: 0 } }>
+								{ this.state.stats.map( ( item ) => {
 									return <li style={ { padding: '3px 0' } }>
 										{ item.label } - { null === item.fetched ? 'Unavailable' : item.fetched }/{ item.total }
 									</li> 
 								} ) }
 							</ul> }
-							{ this.props.statsError && <p style={ { margin: '8px 0 0', color: '#646970' } }>
-								{ this.props.statsError }
+							{ this.state.stats_error && <p style={ { margin: '8px 0 0', color: '#646970' } }>
+								{ this.state.stats_error }
 							</p> }
 						</CardBody>
 						<CardFooter>
@@ -746,11 +1007,14 @@ class App extends Component {
 						<CardFooter>
 							<Button
 								variant="primary"
-								disabled={ ! this.state.api_key || this.state.fetching }
+								disabled={ ! this.state.api_key || this.state.fetching || '' !== this.fetchBlockedReason() }
 								onClick={ () => { this.fetchContent(); } }
 							>{ this.fetchButtonLabel() }</Button>
 							{ this.state.fetching && <div>
 								{ this.state.done } / { this.state.total }
+							</div> }
+							{ '' !== this.fetchBlockedReason() && <div style={ { color: '#646970' } }>
+								{ this.fetchBlockedReason() }
 							</div> }
 						</CardFooter>
 					</Card>
@@ -771,6 +1035,7 @@ if ( controlEl ) {
 			postTypes={ window.JetAISearchData.post_types }
 			statsError={ window.JetAISearchData.stats_error }
 			vectorIndex={ window.JetAISearchData.vector_index }
+			embedding={ window.JetAISearchData.embedding }
 		/>,
 		controlEl
 	);

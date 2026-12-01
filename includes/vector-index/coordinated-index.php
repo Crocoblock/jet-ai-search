@@ -85,6 +85,20 @@ class Coordinated_Index implements Index_Interface {
 	}
 
 	/**
+	 * {@inheritdoc}
+	 */
+	public function get_dimension() {
+		return $this->inner->get_dimension();
+	}
+
+	/**
+	 * {@inheritdoc}
+	 */
+	public function is_complete() {
+		return $this->inner->is_complete();
+	}
+
+	/**
 	 * Forward backend-specific helpers (for example Index::get_capabilities()).
 	 *
 	 * @param  string $name

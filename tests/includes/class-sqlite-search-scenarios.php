@@ -151,7 +151,7 @@ class Sqlite_Search_Scenarios extends Sqlite_Operations_Scenarios {
 			 * @param array $inputs Query strings.
 			 * @return array One fixture embedding per input.
 			 */
-			public function get_embeddings( array $inputs ) {
+			public function get_embeddings( array $inputs, $dimension = null ) {
 				return array_fill( 0, count( $inputs ), F::vector() );
 			}
 		};

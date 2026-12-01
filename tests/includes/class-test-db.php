@@ -76,6 +76,17 @@ class Test_DB {
 	}
 
 	/**
+	 * Give a test site its own empty options table, as every WordPress site has. Stock MySQL keeps
+	 * its dimension record there (API-002). Dropped with the prefix's other tables.
+	 *
+	 * @param \wpdb $db Connection whose prefix names the site.
+	 */
+	public static function create_options_table( \wpdb $db ) {
+		global $wpdb;
+		$db->query( "CREATE TABLE IF NOT EXISTS `{$db->options}` LIKE `{$wpdb->options}`" );
+	}
+
+	/**
 	 * Drop every table of a test prefix. Test fixtures only.
 	 *
 	 * @param \wpdb  $db

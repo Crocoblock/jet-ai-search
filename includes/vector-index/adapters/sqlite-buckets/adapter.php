@@ -1,6 +1,7 @@
 <?php
 namespace JET_AI_Search\Vector_Index\Adapters\Sqlite_Buckets;
 
+use JET_AI_Search\Data;
 use JET_AI_Search\Vector_Index\Adapter as Base_Adapter;
 use JET_AI_Search\Vector_Index\Registry;
 use JET_AI_Search\Vector_Index\Target_Lifecycle;
@@ -93,18 +94,24 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	 *
 	 * @return int|\WP_Error Staging generation or the provisioning failure.
 	 */
-	public function prepare_target() {
-		return $this->with_record_lock( 'prepare', function () {
-			return $this->prepare_locked();
+	public function prepare_target( $dimension = null, $replace_live = false ) {
+		// $replace_live is ignored: a new generation file never touches the live one.
+		$dimension = null === $dimension ? Data::get_embedding_dimension() : Data::parse_dimension( $dimension );
+		if ( null === $dimension ) {
+			return $this->provision_error( 'unsupported embedding dimension' );
+		}
+		return $this->with_record_lock( 'prepare', function () use ( $dimension ) {
+			return $this->prepare_locked( $dimension );
 		} );
 	}
 
 	/**
 	 * Provision a generation while holding the site record lock.
 	 *
+	 * @param int $dimension D of the new generation (API-002).
 	 * @return int|\WP_Error Staging generation or the provisioning failure.
 	 */
-	private function prepare_locked() {
+	private function prepare_locked( $dimension ) {
 		$error = $this->driver_error();
 		if ( $error ) {
 			return $error;
@@ -154,7 +161,7 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 				throw new \RuntimeException( 'exclusive generation file creation failed' );
 			}
 			$db = $this->connect( $file, false );
-			Database::provision( $db, $token, $number );
+			Database::provision( $db, $token, $number, $dimension );
 			$this->verify_locking( $db, $file );
 
 			$record['generations'][ $number ] = 'staging';
@@ -194,11 +201,15 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	 * Check target readiness without writing options or protection files.
 	 * The read-only open can leave SQLite's own -wal and -shm files beside the generation.
 	 *
-	 * @param int $target Prepared generation number.
+	 * @param int      $target Prepared generation number.
+	 * @param int|null $dimension The job's D; a generation built for another D is failed (API-002).
 	 * @return array Ready, or failed with its safe reason and diagnostic.
 	 */
-	public function get_target_status( $target ) {
+	public function get_target_status( $target, $dimension = null ) {
 		$bound = $this->inspect( Storage::record(), $target, [ 'staging', 'live' ], true );
+		if ( ! is_wp_error( $bound ) && null !== $dimension && count( $bound[1][0][0] ) !== (int) $dimension ) {
+			$bound = Database::unusable( 'metadata', 'generation was built for a different embedding dimension', $target );
+		}
 		return is_wp_error( $bound )
 			? [ 'status' => 'failed', 'reason' => $bound->get_error_message(), 'error' => $bound ]
 			: [ 'status' => 'ready' ];
@@ -226,6 +237,10 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 		$record = Storage::record();
 		$generations = $this->generations( $record );
 		$known = $this->known_number( $generations, $target );
+		// Idempotent for the job's own target, published by a worker that stopped before its checkpoint.
+		if ( null !== $known && max( array_keys( $generations ) ) === $known && 'live' === $generations[ $known ] ) {
+			return true;
+		}
 		if ( null === $known || max( array_keys( $generations ) ) !== $known || 'staging' !== $generations[ $known ] ) {
 			return Database::unusable( 'record', 'activation requires the latest generation to be staging', $known );
 		}

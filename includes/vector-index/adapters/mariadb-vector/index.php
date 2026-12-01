@@ -36,6 +36,9 @@ class Index implements Index_Interface {
 	/** @var \WP_Error|null Resolution error returned by every operation on unusable storage. */
 	private $unavailable;
 
+	/** @var int Embedding dimension D of the bound generation (API-002). */
+	private $dimension;
+
 	/**
 	 * Bind a trusted table or a resolution error. This never provisions storage.
 	 *
@@ -43,12 +46,33 @@ class Index implements Index_Interface {
 	 * @param string|null $table Trusted generation identifier.
 	 * @param int|null $generation Bound generation, when known.
 	 * @param \WP_Error|null $unavailable Failure for an unusable generation.
+	 * @param int|null $dimension The generation's recorded dimension. Null keeps the setting, for callers
+	 *                            that bind a table without its metadata.
 	 */
-	public function __construct( Database $database, $table, $generation, ?\WP_Error $unavailable = null ) {
+	public function __construct( Database $database, $table, $generation, ?\WP_Error $unavailable = null, $dimension = null ) {
 		$this->database = $database;
 		$this->table = $table;
 		$this->generation = $generation;
 		$this->unavailable = $unavailable;
+		$this->dimension = null === $dimension ? Data::get_embedding_dimension() : (int) $dimension;
+	}
+
+	/**
+	 * {@inheritdoc}
+	 *
+	 * The bound generation's own dimension.
+	 */
+	public function get_dimension() {
+		return $this->unavailable ? $this->unavailable : $this->dimension;
+	}
+
+	/**
+	 * {@inheritdoc}
+	 *
+	 * Only complete generations are bound, so a usable strategy is always complete.
+	 */
+	public function is_complete() {
+		return $this->unavailable ? $this->unavailable : true;
 	}
 
 	/**
@@ -161,11 +185,11 @@ class Index implements Index_Interface {
 			}
 
 			$embedding = $fragment['embedding'] ?? null;
-			if ( ! is_array( $embedding ) || Data::EMBEDDING_DIMENSION !== count( $embedding ) ) {
+			if ( ! is_array( $embedding ) || $this->dimension !== count( $embedding ) ) {
 				return Database::error( 'invalid_embedding', sprintf(
 					/* translators: %d: embedding dimension */
 					__( 'Every embedding must have exactly %d coordinates.', 'jet-ai-search' ),
-					Data::EMBEDDING_DIMENSION
+					$this->dimension
 				), $this->generation );
 			}
 
@@ -186,7 +210,7 @@ class Index implements Index_Interface {
 	 *                     an integer or float, is not finite or is outside the float32 range.
 	 */
 	private function encode( array $embedding ) {
-		if ( Data::EMBEDDING_DIMENSION !== count( $embedding ) ) {
+		if ( $this->dimension !== count( $embedding ) ) {
 			return null;
 		}
 		$decimal = localeconv()['decimal_point'];
@@ -419,7 +443,7 @@ class Index implements Index_Interface {
 	 * @return float[]|null Decoded vector, or null for corrupt storage.
 	 */
 	private function decode( $hex ) {
-		if ( ! is_string( $hex ) || strlen( $hex ) !== Data::EMBEDDING_DIMENSION * 8 || ! ctype_xdigit( $hex ) ) {
+		if ( ! is_string( $hex ) || strlen( $hex ) !== $this->dimension * 8 || ! ctype_xdigit( $hex ) ) {
 			return null;
 		}
 		$vector = array_values( unpack( 'g*', hex2bin( $hex ) ) );
@@ -485,7 +509,7 @@ class Index implements Index_Interface {
 			return Database::error( 'invalid_embedding', sprintf(
 				/* translators: %d: embedding dimension */
 				__( 'The search embedding must have exactly %d finite single-precision coordinates.', 'jet-ai-search' ),
-				Data::EMBEDDING_DIMENSION
+				$this->dimension
 			), $this->generation );
 		}
 

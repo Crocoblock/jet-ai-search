@@ -32,6 +32,12 @@ tests_add_filter( 'muplugins_loaded', function () {
 	require dirname( __DIR__ ) . '/jet-ai-search.php';
 } );
 
+// Suites written before API-002 run at D = 1536 ("Changes to existing specs"): a site without saved
+// settings resolves to 1536 here instead of the 512 default. API-002 scenarios remove this filter.
+tests_add_filter( 'default_option_jet-ai-search', function () {
+	return [ 'embedding_dimension' => 1536 ];
+} );
+
 require Test_Env::tests_dir() . '/includes/bootstrap.php';
 
 require __DIR__ . '/includes/class-test-db.php';

@@ -31,6 +31,8 @@ data.dispatch_fetch counts passwordless published posts, takes ten at offset 10 
 
 Nonempty auto_fetch registers save_post_{type} and delete_post. Each save synchronously indexes one post. Permanent deletion calls the active backend to remove the post when its type is enabled. data.dispatch_clear calls the active backend to clear the site index.
 
+While the embedding status is not `ready` ([API-002](API-002.md)), data.dispatch_fetch is refused with a JSON error and auto-fetch saves are skipped without parsing or embedding; permanent deletion still removes the post.
+
 Manual fetch, auto-fetch, deletion and clear participate in the switch coordination defined in [STORE-001](STORE-001.md#switching-adapters). A recovery rebuild enumerates eligible posts in the confirmed types using a stable post-ID cursor. Resume and retry must tolerate edits and deletions between batches.
 
 ## Extensibility

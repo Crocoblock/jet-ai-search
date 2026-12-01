@@ -1,8 +1,6 @@
 <?php
 namespace JET_AI_Search\Vector_Index\Adapters\Sqlite_Buckets;
 
-use JET_AI_Search\Data;
-
 if ( ! defined( 'WPINC' ) ) {
 	die;
 }
@@ -21,11 +19,12 @@ class Planes {
 	/**
 	 * Draw a uniformly distributed unit direction and encode it as little-endian float32.
 	 *
-	 * @return string Encoded plane.
+	 * @param int $dimension Coordinates per plane: the generation's D (API-002).
+	 * @return string Encoded plane of 4 × D bytes.
 	 * @throws \Exception If the system random source fails.
 	 */
-	public static function generate() {
-		$dimension = Data::EMBEDDING_DIMENSION;
+	public static function generate( $dimension ) {
+		$dimension = (int) $dimension;
 		do {
 			$uniform = array_values( unpack( 'n*', random_bytes( intdiv( $dimension + 1, 2 ) * 12 ) ) );
 			$plane = [];
@@ -69,10 +68,11 @@ class Planes {
 	 * Validate and encode a caller's embedding at its original magnitude.
 	 *
 	 * @param mixed $vector Candidate embedding.
+	 * @param int   $dimension The generation's D.
 	 * @return string|null Encoded embedding, or null for invalid dimensions or values.
 	 */
-	public static function encode( $vector ) {
-		if ( ! is_array( $vector ) || Data::EMBEDDING_DIMENSION !== count( $vector ) ) {
+	public static function encode( $vector, $dimension ) {
+		if ( ! is_array( $vector ) || (int) $dimension !== count( $vector ) ) {
 			return null;
 		}
 		foreach ( $vector as $coordinate ) {
@@ -87,10 +87,11 @@ class Planes {
 	 * Decode a little-endian float32 BLOB without changing its magnitude.
 	 *
 	 * @param mixed $bytes Stored SQLite value.
+	 * @param int   $dimension The generation's D; the BLOB must be 4 × D bytes.
 	 * @return float[]|null Ordered finite coordinates or null for an invalid BLOB.
 	 */
-	public static function decode( $bytes ) {
-		if ( ! is_string( $bytes ) || Data::EMBEDDING_DIMENSION * 4 !== strlen( $bytes ) ) {
+	public static function decode( $bytes, $dimension ) {
+		if ( ! is_string( $bytes ) || (int) $dimension * 4 !== strlen( $bytes ) ) {
 			return null;
 		}
 		$coordinates = array_values( unpack( 'g*', $bytes ) );
@@ -106,12 +107,12 @@ class Planes {
 	 * Compute the bucket codes for a float32-decoded vector.
 	 *
 	 * @param float[][][] $sets Validated float32-decoded planes in set and index order.
-	 * @param float[]     $vector Float32-decoded embedding in coordinate order.
+	 * @param float[]     $vector Float32-decoded embedding in coordinate order, of the planes' D.
 	 * @return int[] Bucket code per plane set.
 	 */
 	public static function buckets( array $sets, array $vector ) {
 		$codes = [];
-		$dimension = Data::EMBEDDING_DIMENSION;
+		$dimension = count( $vector );
 		foreach ( $sets as $planes ) {
 			$code = 0;
 			foreach ( $planes as $index => $plane ) {

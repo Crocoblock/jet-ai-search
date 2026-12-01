@@ -333,7 +333,7 @@ class Sqlite_Operations_Scenarios extends Sqlite_Scenarios {
 		$existing_settings = get_option( $plugin->slug() );
 		$plugin->data = new class extends Data {
 			/** @return float[][] Supply one deterministic vector without an API request. */
-			public function get_embeddings( array $inputs ) {
+			public function get_embeddings( array $inputs, $dimension = null ) {
 				return [ Vectors::make( 77 ) ];
 			}
 		};

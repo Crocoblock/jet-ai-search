@@ -2,6 +2,7 @@
 namespace JET_AI_Search\Tests\Integration;
 
 use JET_AI_Search\Tests\Mysql_Test_Case;
+use JET_AI_Search\Tests\Test_DB;
 use JET_AI_Search\Tests\Vectors;
 use JET_AI_Search\Vector_Index\Adapters\Mysql_Scan\DB;
 use JET_AI_Search\Vector_Index\Adapters\Mysql_Scan\Index;
@@ -45,6 +46,7 @@ class ScanCallerTransactionTest extends Mysql_Test_Case {
 			}
 		};
 
+		Test_DB::create_options_table( $this->db );
 		$this->index = new Index( $db );
 		$this->set_a = Vectors::set( 10, 'post', 3, 1 );
 		$this->set_x = Vectors::set( 11, 'page', 2, 2 );

@@ -1,6 +1,7 @@
 <?php
 namespace JET_AI_Search\Vector_Index;
 
+use JET_AI_Search\Data;
 use JET_AI_Search\Plugin;
 
 // If this file is called directly, abort.
@@ -31,6 +32,10 @@ class Switch_Lost_Ownership extends \Exception {}
  * 4. readiness – wait (without a time limit) until the target reports ready.
  * 5. activate  – drain the log, activate the target, publish the active ID, drain once more.
  *
+ * A re-index (API-002, `kind: reindex`) is a recovery rebuild whose target is the active backend itself,
+ * at the dimension the job was started with. Every job records `kind` and `dimension`; a state written
+ * before they existed reads as a switch at 1536.
+ *
  * The job state is one non-autoloaded, site-scoped option. Each request holds an expiring lease and
  * advances the job in bounded batches. Every checkpoint is a compare-and-swap on the stored value, so
  * a worker whose lease was taken over can neither advance the checkpoint nor activate the target.
@@ -43,6 +48,9 @@ class Switch_Job {
 
 	const MODE_COPY     = 'copy';
 	const MODE_RECOVERY = 'recovery';
+
+	const KIND_SWITCH  = 'switch';
+	const KIND_REINDEX = 'reindex';
 
 	const PHASE_PREPARE   = 'prepare';
 	const PHASE_COPY      = 'copy';
@@ -297,7 +305,7 @@ class Switch_Job {
 	 * ------------------------------------------------------------------- */
 
 	/**
-	 * @return array|null { @type string $id, @type string $status }
+	 * @return array|null { @type string $id, @type string $status, @type string $kind switch or reindex }
 	 */
 	public function get_pending() {
 
@@ -310,8 +318,30 @@ class Switch_Job {
 		return [
 			'id'     => (string) $state['target_id'],
 			'status' => $this->status_text( $state ),
+			'kind'   => self::kind_of( $state ),
 		];
 
+	}
+
+	/**
+	 * Kind of a job state; states written before API-002 are switches.
+	 *
+	 * @param  array $state
+	 * @return string self::KIND_SWITCH or self::KIND_REINDEX.
+	 */
+	public static function kind_of( array $state ) {
+		return ( isset( $state['kind'] ) && self::KIND_REINDEX === $state['kind'] ) ? self::KIND_REINDEX : self::KIND_SWITCH;
+	}
+
+	/**
+	 * Dimension the job builds its target for; states written before API-002 used 1536.
+	 *
+	 * @param  array $state
+	 * @return int
+	 */
+	public static function dimension_of( array $state ) {
+		$dimension = isset( $state['dimension'] ) ? Data::parse_dimension( $state['dimension'] ) : null;
+		return null === $dimension ? Data::LEGACY_EMBEDDING_DIMENSION : $dimension;
 	}
 
 	/**
@@ -349,6 +379,15 @@ class Switch_Job {
 				return sprintf( _n( 'Copying the current index: %d post copied.', 'Copying the current index: %d posts copied.', $copied, 'jet-ai-search' ), $copied );
 
 			case self::PHASE_REBUILD:
+				if ( self::KIND_REINDEX === self::kind_of( $state ) ) {
+					return sprintf(
+						/* translators: 1: embedding dimension, 2: posts done, 3: posts in scope */
+						__( 'Re-indexing at %1$d dimensions: %2$d of %3$d posts', 'jet-ai-search' ),
+						self::dimension_of( $state ),
+						$copied,
+						isset( $state['total'] ) ? absint( $state['total'] ) : 0
+					);
+				}
 				return sprintf(
 					/* translators: 1: posts done, 2: posts in scope */
 					__( 'Rebuilding from WordPress posts: %1$d of %2$d posts.', 'jet-ai-search' ),
@@ -384,14 +423,48 @@ class Switch_Job {
 	 * @return bool
 	 */
 	public function can_enumerate_source() {
+		return null === $this->source_read_error();
+	}
+
+	/**
+	 * Error from reading the first post of the active index, or null when it can be enumerated.
+	 *
+	 * @return \WP_Error|null
+	 */
+	public function source_read_error() {
 
 		$source = $this->registry->create_raw( $this->registry->get_active_id() );
 
 		if ( is_wp_error( $source ) ) {
-			return false;
+			return $source;
 		}
 
-		return ! is_wp_error( $source->read_post_batch( 0, 1 ) );
+		$batch = $source->read_post_batch( 0, 1 );
+
+		return is_wp_error( $batch ) ? $batch : null;
+
+	}
+
+	/**
+	 * Copy error for a post whose stored fragments cannot be copied (STORE-001, API-002).
+	 *
+	 * @param  \WP_Error $error Read error naming the post in its `post_id` data, or null.
+	 * @return string|null Safe message, or null when the error names no post.
+	 */
+	public static function copy_failure_message( \WP_Error $error ) {
+
+		$data = $error->get_error_data();
+
+		if ( ! is_array( $data ) || empty( $data['post_id'] ) ) {
+			return null;
+		}
+
+		return sprintf(
+			/* translators: 1: post ID, 2: reason */
+			__( 'Post #%1$d could not be copied: %2$s', 'jet-ai-search' ),
+			absint( $data['post_id'] ),
+			$error->get_error_message()
+		);
 
 	}
 
@@ -399,11 +472,13 @@ class Switch_Job {
 	 * Create the pending switch. The caller has validated the target and the request.
 	 *
 	 * @param  string   $target_id
-	 * @param  string   $mode  self::MODE_COPY or self::MODE_RECOVERY.
-	 * @param  string[] $scope Post types for a recovery rebuild.
+	 * @param  string   $mode      self::MODE_COPY or self::MODE_RECOVERY.
+	 * @param  string[] $scope     Post types for a recovery rebuild.
+	 * @param  string   $kind      self::KIND_SWITCH, or self::KIND_REINDEX to rebuild the active backend.
+	 * @param  int|null $dimension D the target is built for; null uses the current setting.
 	 * @return true|\WP_Error
 	 */
-	public function start( $target_id, $mode, array $scope = [] ) {
+	public function start( $target_id, $mode, array $scope = [], $kind = self::KIND_SWITCH, $dimension = null ) {
 
 		if ( ! $this->log->install() ) {
 			return new \WP_Error( 'jet_ai_search_switch_start', __( 'Could not create the table that records index changes during the switch.', 'jet-ai-search' ) );
@@ -426,9 +501,23 @@ class Switch_Job {
 			'owner'         => '',
 			'owner_expires' => 0,
 			'started'       => time(),
+			'kind'          => self::KIND_REINDEX === $kind ? self::KIND_REINDEX : self::KIND_SWITCH,
+			'dimension'     => null === $dimension ? null : (int) $dimension,
 		];
 
-		if ( ! $this->insert_state( $state ) ) {
+		// A settings save may not change the dimension between reading it here and recording the job.
+		$inserted = self::with_dimension_lock( function () use ( &$state ) {
+			if ( null === $state['dimension'] ) {
+				$state['dimension'] = Data::get_embedding_dimension( true );
+			}
+			return $this->insert_state( $state );
+		} );
+
+		if ( is_wp_error( $inserted ) ) {
+			return $inserted;
+		}
+
+		if ( ! $inserted ) {
 			return new \WP_Error( 'jet_ai_search_switch_pending', __( 'Another switch is already in progress.', 'jet-ai-search' ) );
 		}
 
@@ -437,6 +526,35 @@ class Switch_Job {
 		delete_option( self::LOST_OPTION );
 
 		return true;
+
+	}
+
+	/**
+	 * Run $work while holding the site's embedding-dimension lock (API-002).
+	 *
+	 * Settings::update_settings() checks for a pending job and saves the dimension under it, and
+	 * start() reads the dimension and records the job under it, so neither can interleave with the
+	 * other. It is a MySQL named lock per options table: not transactional, released by MySQL if the
+	 * request ends.
+	 *
+	 * @param  callable $work
+	 * @return mixed The work's result, or a WP_Error when the lock is not obtained in time.
+	 */
+	public static function with_dimension_lock( callable $work ) {
+
+		global $wpdb;
+
+		$lock = 'jet_ai_search_dimension_' . md5( $wpdb->options );
+
+		if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $lock, 10 ) ) ) {
+			return new \WP_Error( 'jet_ai_search_dimension_busy', __( 'Another change to the embedding dimension is in progress. Try again shortly.', 'jet-ai-search' ) );
+		}
+
+		try {
+			return $work();
+		} finally {
+			$wpdb->query( $wpdb->prepare( 'DO RELEASE_LOCK(%s)', $lock ) );
+		}
 
 	}
 
@@ -653,7 +771,8 @@ class Switch_Job {
 
 	private function step_prepare( array &$state ) {
 
-		$target = $this->target_adapter( $state )->prepare_target();
+		// A re-index rebuilds the active backend: a single-table backend may then empty its live index.
+		$target = $this->target_adapter( $state )->prepare_target( self::dimension_of( $state ), self::KIND_REINDEX === self::kind_of( $state ) );
 
 		if ( is_wp_error( $target ) ) {
 			throw new Switch_Failure( $target->get_error_message() );
@@ -681,7 +800,7 @@ class Switch_Job {
 		$batch  = $source->read_post_batch( (int) $state['cursor'], self::COPY_BATCH );
 
 		if ( is_wp_error( $batch ) ) {
-			throw new Switch_Failure( __( 'The current index could not be read. Enable again to rebuild from WordPress posts.', 'jet-ai-search' ) );
+			$this->throw_read_failure( $batch );
 		}
 
 		$posts = isset( $batch['posts'] ) ? (array) $batch['posts'] : [];
@@ -722,7 +841,7 @@ class Switch_Job {
 		$this->assert_owner();
 
 		try {
-			$this->data()->index_posts( $posts, $target );
+			$this->data()->index_posts( $posts, $target, self::dimension_of( $state ) );
 		} catch ( \Exception $e ) {
 			throw new Switch_Failure( $e->getMessage() );
 		}
@@ -778,7 +897,8 @@ class Switch_Job {
 
 	private function step_readiness( array &$state ) {
 
-		$status = $this->target_adapter( $state )->get_target_status( $state['target'] );
+		// Readiness is judged against the job's dimension, not a setting saved later (API-002).
+		$status = $this->target_adapter( $state )->get_target_status( $state['target'], self::dimension_of( $state ) );
 		$code   = is_array( $status ) && isset( $status['status'] ) ? $status['status'] : 'failed';
 
 		if ( 'ready' === $code ) {
@@ -805,8 +925,11 @@ class Switch_Job {
 			throw new Switch_Failure( __( 'An index change made during the switch could not be recorded. Enable again to retry.', 'jet-ai-search' ) );
 		}
 
-		$adapter   = $this->target_adapter( $state );
-		$published = $this->registry->get_active_id() === $state['target_id'];
+		$adapter = $this->target_adapter( $state );
+
+		// A re-index targets the active ID, so "already published" is tracked in the state instead.
+		$published = ! empty( $state['activated'] )
+			|| ( self::KIND_SWITCH === self::kind_of( $state ) && $this->registry->get_active_id() === $state['target_id'] );
 
 		if ( ! $published ) {
 
@@ -836,6 +959,9 @@ class Switch_Job {
 
 			update_option( Registry::ACTIVE_OPTION, $state['target_id'] );
 			$this->registry->flush();
+
+			$state['activated'] = true;
+			$this->checkpoint( $state );
 
 		}
 
@@ -950,7 +1076,7 @@ class Switch_Job {
 		$batch = $this->source_index( $state )->read_post_batch( $post_id - 1, 1 );
 
 		if ( is_wp_error( $batch ) ) {
-			throw new Switch_Failure( __( 'The current index could not be read. Enable again to rebuild from WordPress posts.', 'jet-ai-search' ) );
+			$this->throw_read_failure( $batch );
 		}
 
 		if ( ! empty( $batch['posts'][ $post_id ] ) ) {
@@ -975,7 +1101,7 @@ class Switch_Job {
 
 		if ( $this->is_in_scope( $post, $state['scope'] ) ) {
 			try {
-				$this->data()->index_posts( [ $post ], $target );
+				$this->data()->index_posts( [ $post ], $target, self::dimension_of( $state ) );
 			} catch ( \Exception $e ) {
 				throw new Switch_Failure( $e->getMessage() );
 			}
@@ -987,6 +1113,25 @@ class Switch_Job {
 		if ( is_wp_error( $deleted ) ) {
 			throw new Switch_Failure( $deleted->get_error_message() );
 		}
+
+	}
+
+	/**
+	 * Stop the job because the source could not be read. A read error that names a post (for example
+	 * a stored vector of the wrong length, API-002) is reported as the copy error for that post.
+	 *
+	 * @param  \WP_Error $error
+	 * @throws Switch_Failure Always.
+	 */
+	private function throw_read_failure( \WP_Error $error ) {
+
+		$message = self::copy_failure_message( $error );
+
+		if ( null !== $message ) {
+			throw new Switch_Failure( $message );
+		}
+
+		throw new Switch_Failure( __( 'The current index could not be read. Enable again to rebuild from WordPress posts.', 'jet-ai-search' ) );
 
 	}
 

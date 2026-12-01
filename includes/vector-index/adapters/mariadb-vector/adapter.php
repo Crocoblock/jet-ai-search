@@ -100,7 +100,8 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 			);
 		}
 
-		$tail = str_repeat( ',0', Data::EMBEDDING_DIMENSION - 2 ) . ']';
+		// Test a vector of the setting's D (API-002).
+		$tail = str_repeat( ',0', Data::get_embedding_dimension() - 2 ) . ']';
 		$distance = $db->get_var( $db->prepare(
 			'SELECT VEC_DISTANCE_EUCLIDEAN(VEC_FromText(%s), VEC_FromText(%s))',
 			'[0,0' . $tail,
@@ -169,31 +170,37 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 				return new Index( $database, null, null, $database->failure( 'unusable', $problem, isset( $record['generation'] ) ? (int) $record['generation'] : null ) );
 			}
 			$number = (int) $record['generation'];
-			return new Index( $database, $generations->table( $number ), $number );
+			return new Index( $database, $generations->table( $number ), $number, null, (int) $record['dimension'] );
 		} );
 	}
 
 	/**
 	 * Provision and verify an isolated target. A failed stage can never be activated.
 	 *
+	 * @param int|null $dimension    D the target is built for (API-002); null uses the setting.
+	 * @param bool     $replace_live Ignored: a new generation never touches the live one.
 	 * @return int|\WP_Error The reserved staging generation, or the original failure.
 	 */
-	public function prepare_target() {
+	public function prepare_target( $dimension = null, $replace_live = false ) {
 		$database = $this->connection();
 		$generations = new Generations( $database->wpdb );
 		$problem = $generations->prefix_problem();
 		if ( $problem ) {
 			return Database::error( 'prepare', $problem );
 		}
+		$dimension = null === $dimension ? Data::get_embedding_dimension() : Data::parse_dimension( $dimension );
+		if ( null === $dimension ) {
+			return Database::error( 'prepare', __( 'The embedding dimension is not supported.', 'jet-ai-search' ) );
+		}
 
-		return $database->quietly( function () use ( $database, $generations ) {
+		return $database->quietly( function () use ( $database, $generations, $dimension ) {
 			return $database->locked(
 				$generations->metadata_table(),
 				'prepare',
 				__( 'Could not lock the MariaDB vector generations for preparation.', 'jet-ai-search' ),
 				null,
-				function () use ( $database, $generations ) {
-					return $this->provision( $database, $generations );
+				function () use ( $database, $generations, $dimension ) {
+					return $this->provision( $database, $generations, $dimension );
 				}
 			);
 		} );
@@ -204,9 +211,10 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	 *
 	 * @param Database $database Site connection.
 	 * @param Generations $generations Site metadata and table definitions.
+	 * @param int $dimension D of the new generation.
 	 * @return int|\WP_Error Ready target identifier, or a failure recorded where possible.
 	 */
-	private function provision( Database $database, Generations $generations ) {
+	private function provision( Database $database, Generations $generations, $dimension ) {
 		if ( ! $generations->ensure_metadata() ) {
 			return $database->failure( 'prepare', __( 'Could not create the MariaDB vector metadata.', 'jet-ai-search' ) );
 		}
@@ -217,13 +225,13 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 		}
 
 		$generation = $latest + 1;
-		if ( ! $generations->reserve( $generation ) ) {
+		if ( ! $generations->reserve( $generation, $dimension ) ) {
 			return $database->failure( 'prepare', __( 'Could not reserve the new MariaDB vector generation.', 'jet-ai-search' ) );
 		}
 
-		if ( ! $generations->create_table( $generation ) ) {
+		if ( ! $generations->create_table( $generation, $dimension ) ) {
 			$message = __( 'Could not create the MariaDB vector table.', 'jet-ai-search' );
-		} elseif ( ! $generations->has_vector_index( $generation ) ) {
+		} elseif ( ! $generations->has_vector_index( $generation, $dimension ) ) {
 			$message = __( 'Could not verify the Euclidean MariaDB vector index.', 'jet-ai-search' );
 		} elseif ( ! $generations->finish_provisioning( $generation, Generations::STAGING ) ) {
 			$message = __( 'Could not mark the MariaDB vector generation ready.', 'jet-ai-search' );
@@ -251,21 +259,22 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 			if ( $problem ) {
 				return $database->failure( 'target', $problem, Generations::valid_number( $target ) ? $target : null );
 			}
-			return new Index( $database, $generations->table( $target ), $target );
+			return new Index( $database, $generations->table( $target ), $target, null, (int) $generations->get( $target )['dimension'] );
 		} );
 	}
 
 	/**
 	 * Report ready or failed from current metadata and the physical index.
 	 *
-	 * @param int $target Generation returned by prepare_target().
+	 * @param int      $target    Generation returned by prepare_target().
+	 * @param int|null $dimension The job's D; a generation recorded with another D is failed (API-002).
 	 * @return array Readiness status and safe diagnostic.
 	 */
-	public function get_target_status( $target ) {
+	public function get_target_status( $target, $dimension = null ) {
 		$target = Generations::normalize( $target );
 		$database = $this->connection();
-		return $database->quietly( function () use ( $database, $target ) {
-			$problem = $this->target_problem( new Generations( $database->wpdb ), $target );
+		return $database->quietly( function () use ( $database, $target, $dimension ) {
+			$problem = $this->target_problem( new Generations( $database->wpdb ), $target, $dimension );
 			return [ 'status' => $problem ? 'failed' : 'ready', 'reason' => $problem ];
 		} );
 	}
@@ -292,7 +301,12 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 				__( 'Could not lock the MariaDB vector generations for activation.', 'jet-ai-search' ),
 				$target,
 				function () use ( $database, $generations, $target ) {
-					$problem = $generations->problem( $generations->get( $target ), [ Generations::STAGING ] );
+					$record = $generations->get( $target );
+					// Idempotent for the job's own target, promoted by a worker that stopped before its checkpoint.
+					if ( Generations::LIVE === ( $record['state'] ?? '' ) && $generations->latest() === $target ) {
+						return true;
+					}
+					$problem = $generations->problem( $record, [ Generations::STAGING ] );
 					if ( $problem ) {
 						return $database->failure( 'activate', $problem, $target );
 					}
@@ -314,9 +328,10 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	 *
 	 * @param Generations $generations Site metadata and tables.
 	 * @param mixed $target Proposed target generation.
+	 * @param int|null $dimension Expected D, when the job knows it.
 	 * @return string Safe reason, or empty when the target is usable.
 	 */
-	private function target_problem( Generations $generations, $target ) {
+	private function target_problem( Generations $generations, $target, $dimension = null ) {
 		$prefix_problem = $generations->prefix_problem();
 		if ( $prefix_problem ) {
 			return $prefix_problem;
@@ -324,7 +339,7 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 		if ( ! Generations::valid_number( $target ) ) {
 			return __( 'The MariaDB vector generation number is invalid.', 'jet-ai-search' );
 		}
-		return $generations->problem( $generations->get( $target ), [ Generations::STAGING, Generations::LIVE ] );
+		return $generations->problem( $generations->get( $target ), [ Generations::STAGING, Generations::LIVE ], $dimension );
 	}
 
 	/** @return Database Connection wrapper for the explicitly bound or current WordPress site. */

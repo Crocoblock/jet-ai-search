@@ -1,6 +1,7 @@
 <?php
 namespace JET_AI_Search\Vector_Index\Adapters\Mysql_Scan;
 
+use JET_AI_Search\Data;
 use JET_AI_Search\Vector_Index\Adapter as Base_Adapter;
 use JET_AI_Search\Vector_Index\Registry;
 use JET_AI_Search\Vector_Index\Target_Lifecycle;
@@ -15,7 +16,9 @@ if ( ! defined( 'WPINC' ) ) {
  *
  * The backend has a single table per site, so it can only be a switch target while another
  * backend is active. Its table is not in use then: preparing the target empties it and the
- * switching job copies the current index into it.
+ * switching job copies the current index into it. The one exception is a re-index (API-002),
+ * which rebuilds the active table in place: the dimension record marks it incomplete until
+ * activation, and the embedding status keeps search off meanwhile.
  */
 class Adapter extends Base_Adapter implements Target_Lifecycle {
 
@@ -151,17 +154,26 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	}
 
 	/**
-	 * Empty the site table for a switch back to mysql_scan. Refused while mysql_scan is active,
-	 * because then the table is the source index.
+	 * Empty the site table for a switch back to mysql_scan, or for an in-place re-index, and record
+	 * the target's dimension as incomplete. Refused while mysql_scan is active, because then the table
+	 * is the source index, unless $replace_live says the job rebuilds it in place.
 	 *
+	 * @param  int|null $dimension    D the target is built for; null uses the setting.
+	 * @param  bool     $replace_live Whether a re-index rebuilds the active table.
 	 * @return int|\WP_Error
 	 */
-	public function prepare_target() {
+	public function prepare_target( $dimension = null, $replace_live = false ) {
+
+		$dimension = null === $dimension ? Data::get_embedding_dimension() : Data::parse_dimension( $dimension );
+
+		if ( null === $dimension ) {
+			return $this->target_error( __( 'The embedding dimension is not supported.', 'jet-ai-search' ) );
+		}
 
 		$active = get_option( Registry::ACTIVE_OPTION, '' );
 		$active = ( is_string( $active ) && '' !== $active ) ? $active : Registry::DEFAULT_ID;
 
-		if ( $this->get_id() === $active ) {
+		if ( $this->get_id() === $active && ! $replace_live ) {
 			return $this->target_error( __( 'Stock MySQL is the active index and cannot be prepared as a new one.', 'jet-ai-search' ) );
 		}
 
@@ -169,9 +181,10 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 			return $this->target_error( __( 'Could not create the Stock MySQL index table.', 'jet-ai-search' ) );
 		}
 
-		$cleared = $this->create_index()->clear();
+		$index   = $this->create_index();
+		$cleared = $index->clear();
 
-		if ( is_wp_error( $cleared ) ) {
+		if ( is_wp_error( $cleared ) || ! $index->set_record( $dimension, false ) ) {
 			return $this->target_error( __( 'Could not empty the Stock MySQL index table.', 'jet-ai-search' ) );
 		}
 
@@ -194,13 +207,28 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	}
 
 	/**
-	 * @param  int $target
+	 * @param  int      $target
+	 * @param  int|null $dimension D the job built the target for.
 	 * @return array
 	 */
-	public function get_target_status( $target ) {
+	public function get_target_status( $target, $dimension = null ) {
 
 		if ( self::TARGET !== (int) $target || ! $this->db()->is_table_exists( true ) ) {
 			$reason = __( 'The Stock MySQL index table is missing.', 'jet-ai-search' );
+			return [ 'status' => 'failed', 'reason' => $reason, 'error' => $this->target_error( $reason ) ];
+		}
+
+		$recorded = $this->create_index()->get_dimension();
+
+		if ( is_wp_error( $recorded ) ) {
+			$reason = __( 'The Stock MySQL index dimension could not be read.', 'jet-ai-search' );
+			return [ 'status' => 'failed', 'reason' => $reason, 'error' => $this->target_error( $reason ) ];
+		}
+
+		// A replayed Clear leaves the target empty and unbound (null), which is a valid result; only a
+		// table recorded at another D than the job's is wrong.
+		if ( null !== $dimension && null !== $recorded && $recorded !== (int) $dimension ) {
+			$reason = __( 'The Stock MySQL index was prepared for a different embedding dimension.', 'jet-ai-search' );
 			return [ 'status' => 'failed', 'reason' => $reason, 'error' => $this->target_error( $reason ) ];
 		}
 
@@ -209,7 +237,8 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	}
 
 	/**
-	 * The strategy always uses the site table, so a ready target needs no promotion.
+	 * The strategy always uses the site table, so a ready target needs no promotion. Activation
+	 * marks the dimension record complete.
 	 *
 	 * @param  int $target
 	 * @return true|\WP_Error
@@ -218,7 +247,18 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 
 		$status = $this->get_target_status( $target );
 
-		return 'ready' === $status['status'] ? true : $status['error'];
+		if ( 'ready' !== $status['status'] ) {
+			return $status['error'];
+		}
+
+		$index     = $this->create_index();
+		$dimension = $index->get_dimension();
+
+		if ( is_int( $dimension ) && ! $index->set_record( $dimension, true ) ) {
+			return $this->target_error( __( 'Could not activate the Stock MySQL index.', 'jet-ai-search' ) );
+		}
+
+		return true;
 
 	}
 

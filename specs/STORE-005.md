@@ -50,7 +50,7 @@ This spec covers the registry descriptor, the read-only probe, the storage locat
 - Network filesystems (NFS, SMB and similar shared or clustered hosting storage) and any storage without reliable SQLite file locking. Provisioning refuses storage whose locking check fails, but that check cannot detect every unreliable filesystem, so the setup instructions require a local disk.
 - Verifying public-folder protection over HTTP. The probe and provisioning make no web requests. Servers that ignore `.htaccess` are covered by the setup instructions only.
 - Moving or copying index files. The plugin never moves, copies or renames a generation file. An administrator may move the files as described in [Relocation](#relocation). If the live file is not present under the new storage directory, the live generation is unusable, and the administrator recovers by switching to another backend and back.
-- Changing the embedding model, dimension or projection parameters of an existing generation, and migrating a generation between schema versions. A mismatch is reported as unusable, and a new Enable builds a fresh generation.
+- Changing the embedding model, dimension or projection parameters of an existing generation, and migrating a generation between schema versions. A dimension that differs from the setting is reported through the embedding status ([API-002](API-002.md)); any other mismatch is reported as unusable, and a new Enable builds a fresh generation.
 - The switching job itself: batching, checkpoints, worker ownership, write coordination, recovery rebuild and publishing the active ID belong to [STORE-001](STORE-001.md#switching-adapters). This spec defines only what that job asks of `sqlite_buckets`. An end-to-end switch through Settings → AI Search is verified with that job.
 - Deleting old generation files, shrinking files after clear, and uninstall cleanup. Files of failed, abandoned and retired generations stay on disk untouched.
 - Encrypting index files.
@@ -139,7 +139,7 @@ A generation is one SQLite file holding one self-contained copy of the site's `s
 - The file is `jet-ai-search-{token}-g{N}.sqlite` in the storage directory, where N is the generation number. Names are built only from the validated token and the integer N.
 - Generation files use SQLite's WAL journal mode, set at prepare and persisted in the file. SQLite creates and removes its own `-wal` and `-shm` companion files next to the database file. The backend creates no other files, except the public-folder protection files.
 - A generation file is created with no group or other permission bits (`0600`), regardless of the process umask.
-- D comes from the embedding model at provisioning time. The only v1 model is `text-embedding-3-small` (`Data::EMBEDDING_MODEL` and `Data::EMBEDDING_DIMENSION` in `includes/data.php`), so D = 1536.
+- D is the embedding dimension setting at provisioning time, one of 256, 512, 768, 1024 or 1536 ([API-002](API-002.md)); the job passes it to prepare. The model is `text-embedding-3-small` (`Data::EMBEDDING_MODEL` in `includes/data.php`). Planes and embedding BLOBs are 4 × D bytes. A metadata D outside the allowed values, or plane or embedding lengths that disagree with it, make the generation unusable; a D that differs from the current setting is reported through the embedding status instead.
 
 ### File schema
 

@@ -114,6 +114,17 @@ vendor/bin/phpunit --group slow --filter NativeVectorSearchBenchmarkTest
 
 The benchmark verifies ten ranked hits on every call and prints the server version, path, fragment count, p50 and p95 in milliseconds, and total fragment pages fetched during timing. It uses the same deterministic 1,536-dimensional corpus on either edition, with eleven qualifying posts and dense filler fragments. It cycles through four precomputed queries and measures 20 calls per size after warmup. It times retrieval only and uses nearest-rank percentiles.
 
+## Embedding dimension verification
+
+`EmbeddingDimensionTest` (group `api-002`) runs each scenario in a fresh WordPress request through `tests/bin/api-002-worker.php`. Embedding requests go through the plugin's real transport to a loopback fake provider (`tests/bin/fake-embeddings.php`, started by `Fake_Provider`), which records every request body and returns deterministic vectors of the requested `dimensions`. The scenarios reset the plugin's options, tables and posts on the disposable install. The MySQL 9 run covers `mysql_scan`, `mysql_vector` and `sqlite_buckets`; the MariaDB run covers `mariadb_vector`.
+
+```sh
+vendor/bin/phpunit --group api-002
+JET_AI_SEARCH_TEST_MARIADB_VECTOR=1 JET_AI_SEARCH_TEST_DB_HOST=127.0.0.1:13310 JET_AI_SEARCH_TEST_DB_NAME=jet_ai_search_mariadb_tests vendor/bin/phpunit --group api-002
+```
+
+Suites written before API-002 run at D = 1536: the bootstraps resolve a missing settings option to 1536 instead of the 512 default. [Acceptance record](API-002-acceptance.md)
+
 ## Environment variables
 
 | Variable | Default |
@@ -130,3 +141,4 @@ The benchmark verifies ten ranked hits on every call and prints the server versi
 - `unit/`: plugin code with `Fake_Wpdb`, which scripts server answers and records every query.
 - `integration/`: real MySQL 9 or MariaDB 11.8. Each test uses its own table prefix and drops its tables afterwards. The test base bypasses the transaction and temporary table behavior of `WP_UnitTestCase` so other connections can observe commits and DDL.
 - `bin/race-worker.php`: second process for the concurrency tests.
+- `bin/api-002-worker.php`, `bin/fake-embeddings.php`: API-002 scenario worker and loopback embeddings fake.

@@ -117,6 +117,7 @@ abstract class MariaDB_Vector_Test_Case extends Mysql_Test_Case {
 				return $this->connection;
 			}
 		};
+		Test_DB::create_options_table( $this->db );
 		$index = new \JET_AI_Search\Vector_Index\Adapters\Mysql_Scan\Index( $db );
 		$this->assertSame( 'mysql_scan', ( new Registry() )->get( 'mysql_scan' )->get_id() );
 		foreach ( $posts as $post_id => $set ) {

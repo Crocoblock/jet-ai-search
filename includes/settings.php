@@ -8,8 +8,18 @@ if ( ! defined( 'WPINC' ) ) {
 
 /**
  * Loads and saves the site's AI search settings and owns their defaults.
+ *
+ * `embedding_dimension` (API-002) has no static default: a site without saved settings resolves to
+ * Data::DEFAULT_EMBEDDING_DIMENSION, a saved option without the key to the legacy 1536. It is always
+ * read through Data::get_embedding_dimension().
  */
 class Settings {
+
+	/**
+	 * Option holding the settings; equal to Plugin::slug(). Readers that must not boot the plugin
+	 * (Data::get_embedding_dimension()) use it directly.
+	 */
+	const OPTION = 'jet-ai-search';
 
 	const DEFAULT_STRICTNESS = 0.7;
 	const DEFAULT_LIMIT = 10;
@@ -32,6 +42,8 @@ class Settings {
 
 		$all_settings = array_merge( $this->defaults, $this->settings );
 
+		$all_settings['embedding_dimension'] = Data::get_embedding_dimension();
+
 		if ( $setting ) {
 			return isset( $all_settings[ $setting ] ) ? $all_settings[ $setting ] : false;
 		} else {
@@ -40,31 +52,81 @@ class Settings {
 
 	}
 
+	/**
+	 * Admin request: save the settings form. Answers with the refreshed embedding snapshot (API-002).
+	 *
+	 * @param array      $request    Request with `settings`.
+	 * @param Dispatcher $dispatcher
+	 */
 	public function dispatch_update( $request, $dispatcher ) {
 		
 		if ( ! $dispatcher->verify_nonce( $request ) ) {
 			wp_send_json_error( 'Link is expired. Reload page and try again' );
 		}
 
-		if ( ! current_user_can( 'manage_options' ) || empty( $request['settings'] ) ) {
+		if ( ! current_user_can( 'manage_options' ) || empty( $request['settings'] ) || ! is_array( $request['settings'] ) ) {
 			wp_send_json_error( 'Access denied' );
 		}
 
-		$this->update_settings( $request['settings'] );
+		$saved = $this->update_settings( $request['settings'] );
 
-		wp_send_json_success();
+		if ( is_wp_error( $saved ) ) {
+			wp_send_json_error( $saved->get_error_message() );
+		}
+
+		wp_send_json_success( [ 'embedding' => Plugin::instance()->data->get_embedding_snapshot() ] );
 
 	}
 
+	/**
+	 * Validate and store the settings. Omitted keys take their defaults, except `embedding_dimension`,
+	 * which keeps the currently resolved value (so a legacy site's first save stores 1536).
+	 *
+	 * Saving a new dimension only stores it: stored vectors, tables and external services are untouched.
+	 *
+	 * @param  array $settings Submitted settings.
+	 * @return true|\WP_Error Error, with nothing saved, for an invalid dimension or a dimension change
+	 *                        while a backend switch or re-index is pending.
+	 */
 	public function update_settings( $settings = [] ) {
 		
-		$prepared = [];
+		$prepared  = [];
+		$submitted = array_key_exists( 'embedding_dimension', (array) $settings );
+		$dimension = $submitted ? Data::parse_dimension( $settings['embedding_dimension'] ) : null;
+
+		if ( $submitted && null === $dimension ) {
+			return new \WP_Error( 'jet_ai_search_invalid_dimension', __( 'Choose an embedding dimension of 256, 512, 768, 1024 or 1536.', 'jet-ai-search' ) );
+		}
 
 		foreach ( $this->defaults as $key => $default ) {
 			$prepared[ $key ] = isset( $settings[ $key ] ) ? $settings[ $key ] : $default;
 		}
 
-		update_option( Plugin::instance()->slug(), $prepared, false );
+		// Checking for a pending job and saving share the lock that starting a job takes, so a job can
+		// never record a dimension this save is about to replace.
+		$saved = Vector_Index\Switch_Job::with_dimension_lock( function () use ( $prepared, $dimension ) {
+
+			$current = Data::get_embedding_dimension( true );
+
+			if ( null !== $dimension && $dimension !== $current && null !== Plugin::instance()->vector_index->switch_job()->get_state() ) {
+				return new \WP_Error( 'jet_ai_search_dimension_locked', __( 'Wait for the current index switch or re-index to finish before changing the embedding dimension.', 'jet-ai-search' ) );
+			}
+
+			$prepared['embedding_dimension'] = null === $dimension ? $current : $dimension;
+
+			update_option( Plugin::instance()->slug(), $prepared, false );
+
+			return $prepared;
+
+		} );
+
+		if ( is_wp_error( $saved ) ) {
+			return $saved;
+		}
+
+		$this->settings = $saved;
+
+		return true;
 
 	}
 

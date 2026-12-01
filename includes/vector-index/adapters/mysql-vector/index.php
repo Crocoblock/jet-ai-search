@@ -663,6 +663,24 @@ class Index implements Index_Interface {
 	}
 
 	/**
+	 * {@inheritdoc}
+	 *
+	 * The bound generation's own dimension, from the metadata the strategy was built with.
+	 */
+	public function get_dimension() {
+		return $this->unavailable ? $this->unavailable : (int) $this->generation['dimension'];
+	}
+
+	/**
+	 * {@inheritdoc}
+	 *
+	 * A generation is only bound once it is complete, so a usable strategy is always complete.
+	 */
+	public function is_complete() {
+		return $this->unavailable ? $this->unavailable : true;
+	}
+
+	/**
 	 * @return string
 	 */
 	private function table() {

@@ -137,14 +137,15 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 			) );
 		}
 
-		// 3. VECTOR(D).
-		$dimension = (int) $db->get_var( $db->prepare( 'SELECT VECTOR_DIM(STRING_TO_VECTOR(%s))', self::zero_vector() ) );
+		// 3. VECTOR(D) for the setting's D (API-002).
+		$required  = Data::get_embedding_dimension();
+		$dimension = (int) $db->get_var( $db->prepare( 'SELECT VECTOR_DIM(STRING_TO_VECTOR(%s))', self::zero_vector( $required ) ) );
 
-		if ( Data::EMBEDDING_DIMENSION !== $dimension || '' !== $db->last_error ) {
+		if ( $required !== $dimension || '' !== $db->last_error ) {
 			return $this->unsupported( sprintf(
 				/* translators: %d: embedding dimension */
 				__( 'Vector support is missing: the server cannot store %d-dimension VECTOR values.', 'jet-ai-search' ),
-				Data::EMBEDDING_DIMENSION
+				$required
 			) );
 		}
 
@@ -294,11 +295,19 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	 * Saves the distance capability, then creates a new staging generation: metadata row
 	 * (state provisioning) and the table with VECTOR(D). The row becomes staging only when
 	 * the table exists; otherwise it is marked failed and can never be activated.
+	 *
+	 * D is the job's dimension, an integer from Data::EMBEDDING_DIMENSIONS, so interpolating it
+	 * into the DDL is safe. $replace_live is ignored: the live generation is never touched.
 	 */
-	public function prepare_target() {
+	public function prepare_target( $dimension = null, $replace_live = false ) {
 
 		$db          = $this->wpdb();
 		$generations = $this->generations();
+		$dimension   = null === $dimension ? Data::get_embedding_dimension() : Data::parse_dimension( $dimension );
+
+		if ( null === $dimension ) {
+			return $this->error( 'jet_ai_search_vector_prepare', __( 'The embedding dimension is not supported.', 'jet-ai-search' ) );
+		}
 
 		if ( ! $generations->is_prefix_safe() || ! $generations->fits_identifier_limit() ) {
 			return $this->error( 'jet_ai_search_vector_prepare', __( 'The table prefix cannot be used for the vector index.', 'jet-ai-search' ) );
@@ -312,13 +321,12 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 
 		$generation = $generations->latest_number() + 1;
 
-		if ( ! $generations->insert( $generation, Data::EMBEDDING_MODEL, Data::EMBEDDING_DIMENSION ) ) {
+		if ( ! $generations->insert( $generation, Data::EMBEDDING_MODEL, $dimension ) ) {
 			return $this->error( 'jet_ai_search_vector_prepare', __( 'Could not record the new vector index.', 'jet-ai-search' ), [ 'db_error' => $db->last_error ] );
 		}
 
-		$table     = $generations->table( $generation );
-		$dimension = Data::EMBEDDING_DIMENSION;
-		$collate   = $db->get_charset_collate();
+		$table   = $generations->table( $generation );
+		$collate = $db->get_charset_collate();
 
 		$steps = [
 			__( 'Could not create the vector index table.', 'jet-ai-search' ) => "CREATE TABLE `$table` (
@@ -372,9 +380,10 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	 * {@inheritdoc}
 	 *
 	 * MySQL builds nothing asynchronously: a generation is ready once its metadata is
-	 * staging (or live) and its table exists.
+	 * staging (or live) and its table exists. Given the job's D, a generation recorded with
+	 * another dimension is failed, whatever the current setting is (API-002).
 	 */
-	public function get_target_status( $target ) {
+	public function get_target_status( $target, $dimension = null ) {
 
 		$generations = $this->generations();
 
@@ -386,6 +395,10 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 
 		if ( ! $generation || ! in_array( $generation['state'], [ Generations::STAGING, Generations::LIVE ], true ) ) {
 			return $this->failed( __( 'The new vector index has no usable metadata.', 'jet-ai-search' ), [ 'generation' => (int) $target ] );
+		}
+
+		if ( null === Data::parse_dimension( $generation['dimension'] ) || ( null !== $dimension && (int) $dimension !== $generation['dimension'] ) ) {
+			return $this->failed( __( 'The new vector index was built for a different embedding dimension.', 'jet-ai-search' ), [ 'generation' => (int) $target ] );
 		}
 
 		if ( ! $generations->table_exists( $generation['table'] ) ) {
@@ -406,6 +419,12 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 		$target      = (int) $target;
 		$generations = $this->generations();
 		$generation  = $generations->is_prefix_safe() ? $generations->get( $target ) : null;
+
+		// Idempotent for the job's own target: a worker may have promoted it and stopped before its
+		// checkpoint. Every job prepares a newer generation, so a live latest target is this job's.
+		if ( $generation && Generations::LIVE === $generation['state'] && $generations->latest_number() === $target ) {
+			return true;
+		}
 
 		if ( ! $generation || Generations::STAGING !== $generation['state'] || $generations->latest_number() !== $target ) {
 			return $this->error( 'jet_ai_search_vector_activate', __( 'Only the vector index prepared for the current switch can be activated.', 'jet-ai-search' ), [ 'generation' => $target ] );
@@ -452,9 +471,11 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 			return __( 'It was built for a different embedding model.', 'jet-ai-search' );
 		}
 
-		if ( Data::EMBEDDING_DIMENSION !== $live['dimension'] ) {
-			/* translators: 1: stored dimension, 2: current dimension */
-			return sprintf( __( 'It was built for embedding dimension %1$d, but the current model uses %2$d.', 'jet-ai-search' ), $live['dimension'], Data::EMBEDDING_DIMENSION );
+		// A dimension that differs from the setting is reported through the embedding status (API-002);
+		// only a dimension no setting can have makes the generation unusable.
+		if ( null === Data::parse_dimension( $live['dimension'] ) ) {
+			/* translators: %d: stored dimension */
+			return sprintf( __( 'It was built for the unsupported embedding dimension %d.', 'jet-ai-search' ), $live['dimension'] );
 		}
 
 		if ( $check_table && ! $this->generations()->table_exists( $live['table'] ) ) {
@@ -549,10 +570,11 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	}
 
 	/**
-	 * @return string Zero vector text of the current dimension.
+	 * @param  int $dimension
+	 * @return string Zero vector text of the given dimension.
 	 */
-	private static function zero_vector() {
-		return '[' . implode( ',', array_fill( 0, Data::EMBEDDING_DIMENSION, '0' ) ) . ']';
+	private static function zero_vector( $dimension ) {
+		return '[' . implode( ',', array_fill( 0, (int) $dimension, '0' ) ) . ']';
 	}
 
 	/**

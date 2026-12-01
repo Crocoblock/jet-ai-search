@@ -47,7 +47,7 @@ class WordPressNativeSearchTest extends Mysql_Test_Case {
 			 * @param array $inputs Texts passed to the provider.
 			 * @return float[][] One vector for this test request.
 			 */
-			public function get_embeddings( array $inputs ) {
+			public function get_embeddings( array $inputs, $dimension = null ) {
 				$this->requests[] = $inputs;
 				return [ F::vector() ];
 			}

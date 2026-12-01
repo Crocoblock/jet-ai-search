@@ -92,7 +92,7 @@ class Generations {
 	 * @param string[] $states Acceptable states, in the caller's lifecycle context.
 	 * @return string Empty when usable, otherwise the first safe diagnostic.
 	 */
-	public function problem( $record, array $states ) {
+	public function problem( $record, array $states, $dimension = null ) {
 		if ( ! $record ) {
 			return __( 'The generation metadata is missing or unavailable.', 'jet-ai-search' );
 		}
@@ -112,7 +112,10 @@ class Generations {
 		if ( Data::EMBEDDING_MODEL !== ( $record['model'] ?? '' ) ) {
 			return __( 'The generation metadata has an incompatible embedding model.', 'jet-ai-search' );
 		}
-		if ( Data::EMBEDDING_DIMENSION !== (int) ( $record['dimension'] ?? 0 ) ) {
+		// A dimension that differs from the setting is reported through the embedding status (API-002).
+		// Only an unsupported D, or one other than the job's, makes the generation unusable.
+		$recorded = Data::parse_dimension( (int) ( $record['dimension'] ?? 0 ) );
+		if ( null === $recorded || ( null !== $dimension && (int) $dimension !== $recorded ) ) {
 			return __( 'The generation metadata has an incompatible embedding dimension.', 'jet-ai-search' );
 		}
 		$generation = (int) ( $record['generation'] ?? 0 );
@@ -120,7 +123,7 @@ class Generations {
 			return __( 'The generation metadata has an invalid generation number.', 'jet-ai-search' );
 		}
 		// Check the physical index first. Only a failed check needs a lookup to tell a missing table apart.
-		if ( ! $this->has_vector_index( $generation ) ) {
+		if ( ! $this->has_vector_index( $generation, $recorded ) ) {
 			if ( ! $this->exists( $this->table( $generation ) ) ) {
 				return __( 'The generation table is missing or unavailable.', 'jet-ai-search' );
 			}
@@ -133,14 +136,15 @@ class Generations {
 	 * Check the physical index and dimension without scanning any fragment rows.
 	 *
 	 * @param int $generation Reserved generation number.
+	 * @param int $dimension  The generation's own D, from Data::EMBEDDING_DIMENSIONS.
 	 * @return bool Whether the column and its Euclidean vector key are usable.
 	 */
-	public function has_vector_index( $generation ) {
+	public function has_vector_index( $generation, $dimension ) {
 		$db = $this->wpdb;
 		$table = $this->table( $generation );
 		// Compatibility SQL modes can hide index options in SHOW CREATE TABLE.
 		$ddl = $db->get_var( "SET STATEMENT sql_mode = '', sql_quote_show_create = 1 FOR SHOW CREATE TABLE `$table`", 1 );
-		$dimension = Data::EMBEDDING_DIMENSION;
+		$dimension = (int) $dimension;
 		if ( ! is_string( $ddl )
 			|| ! preg_match( "/^[ \t]+`embedding` vector\\($dimension\\) NOT NULL\\b/im", $ddl )
 			|| ! preg_match( '/^[ \t]+VECTOR (?:KEY|INDEX) `((?:[^`\r\n]|``)+)`\s*\(`embedding`\)([^\r\n]*)/im', $ddl, $key ) ) {
@@ -214,14 +218,15 @@ class Generations {
 	 * Persist a fresh provisioning record before creating its fragment table.
 	 *
 	 * @param int $generation Next available number.
+	 * @param int $dimension  D the generation is built for.
 	 * @return bool False if the record was not inserted.
 	 */
-	public function reserve( $generation ) {
+	public function reserve( $generation, $dimension ) {
 		$db = $this->wpdb;
 		$table = $this->metadata_table();
 		return 1 === $db->query( $db->prepare(
 			"INSERT INTO `$table` (generation, schema_version, model, dimension, state) VALUES (%d, %d, %s, %d, %s)",
-			$generation, self::SCHEMA_VERSION, Data::EMBEDDING_MODEL, Data::EMBEDDING_DIMENSION, self::PROVISIONING
+			$generation, self::SCHEMA_VERSION, Data::EMBEDDING_MODEL, (int) $dimension, self::PROVISIONING
 		) );
 	}
 
@@ -229,11 +234,12 @@ class Generations {
 	 * Create the empty generation from its reserved number.
 	 *
 	 * @param int $generation Reserved number.
+	 * @param int $dimension  D from Data::EMBEDDING_DIMENSIONS; only this integer reaches the DDL.
 	 * @return bool False if table or inline index creation failed.
 	 */
-	public function create_table( $generation ) {
+	public function create_table( $generation, $dimension ) {
 		$table = $this->table( $generation );
-		$dimension = Data::EMBEDDING_DIMENSION;
+		$dimension = (int) $dimension;
 		$charset = $this->wpdb->get_charset_collate();
 		return false !== $this->wpdb->query( "CREATE TABLE `$table` (
 			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

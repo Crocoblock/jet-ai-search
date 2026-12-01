@@ -29,7 +29,21 @@ class Auto_Fetch {
 
 	}
 
+	/**
+	 * Index a saved post of an enabled type. Does nothing unless the embedding status is ready
+	 * (API-002): a running re-index reconciles skipped saves through its own post hooks.
+	 *
+	 * @param int      $post_id
+	 * @param \WP_Post $post
+	 */
 	public function fetch_post( $post_id, $post ) {
+
+		$status = Plugin::instance()->data->get_embedding_status();
+
+		if ( Data::STATUS_READY !== $status['status'] ) {
+			return;
+		}
+
 		try {
 			Plugin::instance()->data->index_posts( [ $post ] );
 		} catch ( \Exception $e ) {

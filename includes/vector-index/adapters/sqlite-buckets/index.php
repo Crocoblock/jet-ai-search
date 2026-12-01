@@ -29,6 +29,9 @@ class Index implements Index_Interface {
 	/** @var \WP_Error|null Shared error for an unusable generation. */
 	private $unusable;
 
+	/** @var int|null Embedding dimension D of the bound generation, from its planes (API-002). */
+	private $dimension;
+
 	/**
 	 * Bind the inspected connection and decoded planes, or an unusable-generation error.
 	 *
@@ -44,6 +47,25 @@ class Index implements Index_Interface {
 		$this->number = $number;
 		$this->token = $token;
 		$this->unusable = $unusable;
+		$this->dimension = isset( $planes[0][0] ) ? count( $planes[0][0] ) : null;
+	}
+
+	/**
+	 * {@inheritdoc}
+	 *
+	 * The bound generation's own D, which its validated metadata and planes agree on.
+	 */
+	public function get_dimension() {
+		return $this->unusable ? $this->unusable : $this->dimension;
+	}
+
+	/**
+	 * {@inheritdoc}
+	 *
+	 * Only complete generations are bound.
+	 */
+	public function is_complete() {
+		return $this->unusable ? $this->unusable : true;
 	}
 
 	/**
@@ -69,7 +91,7 @@ class Index implements Index_Interface {
 			if ( ! is_array( $fragment ) || ! $this->valid_fields( $fragment ) ) {
 				return $this->validation_error( 'invalid fragment metadata' );
 			}
-			$embedding = Planes::encode( $fragment['embedding'] ?? null );
+			$embedding = Planes::encode( $fragment['embedding'] ?? null, $this->dimension );
 			if ( null === $embedding ) {
 				return $this->validation_error( 'invalid embedding dimension, coordinate type or float32 range' );
 			}
@@ -79,7 +101,7 @@ class Index implements Index_Interface {
 				$fragment['post_url'],
 				$fragment['fragment'],
 				$embedding,
-				Planes::buckets( $this->planes, Planes::decode( $embedding ) ),
+				Planes::buckets( $this->planes, Planes::decode( $embedding, $this->dimension ) ),
 			];
 		}
 
@@ -202,7 +224,7 @@ class Index implements Index_Interface {
 				$posts = [];
 				while ( $row = $rows->fetch( PDO::FETCH_ASSOC ) ) {
 					$id = (int) $row['post_id'];
-					$embedding = 'blob' === $row['embedding_type'] ? Planes::decode( $row['embedding'] ) : null;
+					$embedding = 'blob' === $row['embedding_type'] ? Planes::decode( $row['embedding'], $this->dimension ) : null;
 					if ( null === $embedding || ! $this->valid_fields( $row ) ) {
 						return Database::error( 'export', sprintf(
 							/* translators: %d: post identifier. */
@@ -230,7 +252,7 @@ class Index implements Index_Interface {
 	 * @return array|\WP_Error Hits, or a diagnostic for invalid input or an unsuccessful read.
 	 */
 	public function search( array $embedding, array $options = [] ) {
-		return $this->unusable ?? Search::run( $this->db, $this->token, $this->number, $embedding, $options );
+		return $this->unusable ?? Search::run( $this->db, $this->token, $this->number, $embedding, $options, $this->dimension );
 	}
 
 	/**

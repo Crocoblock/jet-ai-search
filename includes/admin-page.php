@@ -77,6 +77,7 @@ class Admin_Page {
 			'stats_error'  => Plugin::instance()->data->get_stats_error_message(),
 			'post_types'   => Plugin::instance()->data->get_fetchable_post_types(),
 			'vector_index' => Plugin::instance()->vector_index->get_vector_index_snapshot(),
+			'embedding'    => Plugin::instance()->data->get_embedding_snapshot(),
 		] );
 
 	}

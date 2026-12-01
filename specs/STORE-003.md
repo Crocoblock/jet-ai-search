@@ -51,7 +51,7 @@ The backend uses the WordPress database connection (`$wpdb`). It has no separate
 - Offloading tables to the MySQL AI engine (`SECONDARY_LOAD`) or any vector index. Community MySQL has none.
 - A separate database connection or credentials for the vector index.
 - Cosine or dot-product distance.
-- Changing the embedding model or dimension of an existing generation, and migrating a generation between schema versions. A mismatch is reported as unusable (see AC-04), and a new Enable builds a fresh generation.
+- Changing the embedding model or dimension of an existing generation, and migrating a generation between schema versions. A model mismatch is reported as unusable (see AC-04); a dimension that differs from the setting is reported through the embedding status ([API-002](API-002.md)), and a new Enable builds a fresh generation.
 - Ranking and result shaping ([SEARCH-003](SEARCH-003.md)).
 - The switching job itself: batching, checkpoints, worker ownership, write coordination and recovery rebuild belong to [STORE-001](STORE-001.md#switching-adapters). This spec defines only what that job asks of `mysql_vector`.
 - Dropping old generations. A staging generation from a failed or abandoned switch, and a live generation left behind after switching away from `mysql_vector`, stay in the database untouched. Prepare always creates a new generation and never drops one. Uninstall cleanup is also out of scope.
@@ -81,7 +81,7 @@ A generation is one self-contained copy of the site's `mysql_vector` index: one 
 
 - The table name is derived only from the site's `$wpdb->prefix`, a fixed plugin base name, and a positive integer generation number assigned by the plugin. The resulting identifier must fit MySQL's 64-character limit. If it cannot, the probe reports unsupported (see the reason table).
 - Each generation's metadata record is persisted in the site's database: schema version (`1` for this spec), embedding model, dimension D, and state (`provisioning`, `staging`, `live`, `retired` or `failed`). The probe and strategy read it from the database.
-- D comes from the embedding model at provisioning time. The only v1 model is `text-embedding-3-small` (`Data::EMBEDDING_MODEL` in `includes/data.php`), so D = 1536.
+- D is the embedding dimension setting at provisioning time, one of 256, 512, 768, 1024 or 1536 ([API-002](API-002.md)); the job passes it to prepare. The model is `text-embedding-3-small` (`Data::EMBEDDING_MODEL` in `includes/data.php`). A live generation whose D differs from the current setting stays usable for reads and administration and is reported through the embedding status, not as unusable.
 
 ### Fragment rows
 

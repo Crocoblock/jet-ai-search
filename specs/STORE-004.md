@@ -50,7 +50,7 @@ The backend uses the WordPress database connection (`$wpdb`). It has no separate
 - Tuning the vector index: its `M` parameter and the server's `mhnsw_*` settings stay at the server's values.
 - Cosine or dot-product distance.
 - A separate database connection or credentials for the vector index.
-- Changing the embedding model or dimension of an existing generation, and migrating a generation between schema versions. A mismatch is reported as unusable, and a new Enable builds a fresh generation.
+- Changing the embedding model or dimension of an existing generation, and migrating a generation between schema versions. A model mismatch is reported as unusable, and a dimension that differs from the setting through the embedding status ([API-002](API-002.md)), and a new Enable builds a fresh generation.
 - The switching job itself: batching, checkpoints, worker ownership, write coordination, recovery rebuild and publishing the active ID belong to [STORE-001](STORE-001.md#switching-adapters). This spec defines only what that job asks of `mariadb_vector`. An end-to-end switch through Settings → AI Search is verified with that job.
 - Dropping old generations and uninstall cleanup. Staging generations from failed or abandoned switches, and live generations left behind after switching away, stay in the database untouched.
 
@@ -79,7 +79,7 @@ A generation is one self-contained copy of the site's `mariadb_vector` index: on
 
 - The table name is derived only from the site's `$wpdb->prefix`, a fixed plugin base name distinct from those of `mysql_scan` and `mysql_vector`, and a positive integer generation number assigned by the plugin. The identifier must fit the 64-character limit. If it cannot, the probe reports unsupported.
 - Each generation's metadata record is persisted in the site's database: schema version (`1` for this spec), embedding model, dimension D, and state (`provisioning`, `staging`, `live`, `retired` or `failed`). The probe and strategy read it from the database. `mariadb_vector` metadata is kept apart from `mysql_vector` metadata.
-- D comes from the embedding model at provisioning time. The only v1 model is `text-embedding-3-small` (`Data::EMBEDDING_MODEL` and `Data::EMBEDDING_DIMENSION` in `includes/data.php`), so D = 1536.
+- D is the embedding dimension setting at provisioning time, one of 256, 512, 768, 1024 or 1536 ([API-002](API-002.md)); the job passes it to prepare. The model is `text-embedding-3-small` (`Data::EMBEDDING_MODEL` in `includes/data.php`). The physical index check and readiness compare the column type with the generation's own D. A live generation whose D differs from the current setting stays usable for reads and administration and is reported through the embedding status, not as unusable.
 
 ### Fragment table
 

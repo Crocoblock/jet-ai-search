@@ -265,7 +265,7 @@ class Registry {
 	 * @return array {
 	 *     @type array       $adapters          Ordered rows: id, name, description, setup_instructions, supported, reason.
 	 *     @type string      $active_id         Effective site default.
-	 *     @type array|null  $pending           Pending switch: target id and user-facing status.
+	 *     @type array|null  $pending           Pending switch: target id, user-facing status and kind (switch or reindex).
 	 *     @type array|null  $last_switch_error Failed target id and safe message.
 	 * }
 	 */
@@ -343,8 +343,89 @@ class Registry {
 		$this->switch_job()->run();
 		$this->flush();
 
-		wp_send_json_success( [ 'vector_index' => $this->get_vector_index_snapshot() ] );
+		wp_send_json_success( $this->admin_payload() );
 
+	}
+
+	/**
+	 * Admin request: re-index all content at the current embedding dimension (API-002, "Re-index").
+	 *
+	 * Starts a recovery rebuild whose target is the active backend, with `kind: reindex` and the
+	 * setting as its dimension. Runs no step: the page follows with dispatch_switch_step, so the
+	 * response always reports the job as pending.
+	 *
+	 * Request: `scope`, a non-empty list of fetchable post types. Any other value is refused, and a
+	 * refused request writes no job.
+	 *
+	 * @param array      $request
+	 * @param Dispatcher $dispatcher
+	 */
+	public function dispatch_reindex( $request, $dispatcher ) {
+
+		$this->check_admin_request( $dispatcher );
+
+		$requested = ( is_array( $request ) && isset( $request['scope'] ) ) ? $request['scope'] : null;
+		$fetchable = wp_list_pluck( \JET_AI_Search\Plugin::instance()->data->get_fetchable_post_types(), 'value' );
+		$valid     = is_array( $requested ) && ! empty( $requested );
+
+		// Every entry must itself be a fetchable post type: nothing is dropped or coerced silently.
+		foreach ( $valid ? $requested : [] as $post_type ) {
+			if ( ! is_string( $post_type ) || ! in_array( $post_type, $fetchable, true ) ) {
+				$valid = false;
+				break;
+			}
+		}
+
+		if ( ! $valid ) {
+			$this->send_enable_error( __( 'Select at least one post type that can be indexed.', 'jet-ai-search' ) );
+		}
+
+		$scope = array_values( array_unique( $requested ) );
+
+		$job = $this->switch_job();
+
+		if ( null !== $job->get_pending() ) {
+			$this->send_enable_error( __( 'Another switch is already in progress.', 'jet-ai-search' ) );
+		}
+
+		$id      = $this->get_active_id();
+		$adapter = $this->get( $id );
+
+		if ( ! $adapter ) {
+			$this->send_enable_error( __( 'This vector index backend is not registered.', 'jet-ai-search' ) );
+		}
+
+		$probe = $adapter->safe_probe();
+
+		if ( ! $probe['supported'] ) {
+			$this->send_enable_error( $probe['reason'] ? $probe['reason'] : __( 'This vector index backend is not supported on this site.', 'jet-ai-search' ) );
+		}
+
+		if ( ! $adapter instanceof Target_Lifecycle ) {
+			$this->send_enable_error( __( 'This vector index backend cannot be re-indexed.', 'jet-ai-search' ) );
+		}
+
+		// The dimension is read when the job is recorded, under the lock settings saves use.
+		$started = $job->start( $id, Switch_Job::MODE_RECOVERY, $scope, Switch_Job::KIND_REINDEX );
+
+		if ( is_wp_error( $started ) ) {
+			$this->send_enable_error( $started->get_error_message() );
+		}
+
+		wp_send_json_success( $this->admin_payload() );
+
+	}
+
+	/**
+	 * Response body for switch and re-index requests: the adapter matrix and the embedding snapshot.
+	 *
+	 * @return array
+	 */
+	private function admin_payload() {
+		return [
+			'vector_index' => $this->get_vector_index_snapshot(),
+			'embedding'    => \JET_AI_Search\Plugin::instance()->data->get_embedding_snapshot(),
+		];
 	}
 
 	/**
@@ -405,14 +486,29 @@ class Registry {
 		$mode  = Switch_Job::MODE_COPY;
 		$scope = [];
 
-		if ( ! $job->can_enumerate_source() ) {
+		// Stored vectors of another dimension cannot be copied into a target built at the setting (API-002).
+		$status   = \JET_AI_Search\Plugin::instance()->data->get_embedding_status();
+		$mismatch = \JET_AI_Search\Data::STATUS_REINDEX_REQUIRED === $status['status'];
+		$unread   = $mismatch ? null : $job->source_read_error();
+
+		// A stored post of the wrong length is reported like the same problem found during the copy,
+		// not as unreadable storage that needs a paid rebuild.
+		$copy_error = $unread ? Switch_Job::copy_failure_message( $unread ) : null;
+
+		if ( null !== $copy_error ) {
+			$this->send_enable_error( $copy_error );
+		}
+
+		if ( $mismatch || $unread ) {
 
 			$scope = $this->validate_recovery_scope( isset( $request['recovery'] ) ? $request['recovery'] : null );
 
 			if ( empty( $scope ) ) {
 				// The administrator has to confirm a rebuild from WordPress posts first.
 				wp_send_json_error( [
-					'message'           => __( 'The current index cannot be read, so it cannot be copied. Select the post types to rebuild the new index from published WordPress posts.', 'jet-ai-search' ),
+					'message'           => $mismatch
+						? __( 'The current index uses a different embedding dimension, so the new backend must be built from WordPress posts.', 'jet-ai-search' )
+						: __( 'The current index cannot be read, so it cannot be copied. Select the post types to rebuild the new index from published WordPress posts.', 'jet-ai-search' ),
 					'requires_recovery' => true,
 					'target'            => $id,
 					'vector_index'      => $this->get_vector_index_snapshot(),
@@ -467,16 +563,14 @@ class Registry {
 		$this->switch_job()->run();
 		$this->flush();
 
-		$snapshot = $this->get_vector_index_snapshot();
+		$payload  = $this->admin_payload();
+		$snapshot = $payload['vector_index'];
 
 		if ( null === $snapshot['pending'] && $snapshot['last_switch_error'] ) {
-			wp_send_json_error( [
-				'message'      => $snapshot['last_switch_error']['message'],
-				'vector_index' => $snapshot,
-			] );
+			wp_send_json_error( [ 'message' => $snapshot['last_switch_error']['message'] ] + $payload );
 		}
 
-		wp_send_json_success( [ 'vector_index' => $snapshot ] );
+		wp_send_json_success( $payload );
 
 	}
 

@@ -270,6 +270,7 @@ class NativeVectorRetrievalTest extends Mysql_Test_Case {
 				return $this->connection;
 			}
 		};
+		Test_DB::create_options_table( $this->db );
 		$source = new Mysql_Scan\Index( $scan_db );
 		$copy = [ [ 20, 0, 'post', [ 0.25000001 ] ] ];
 		$this->assertTrue( F::seed( $source, $copy ) );
