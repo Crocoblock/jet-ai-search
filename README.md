@@ -30,11 +30,11 @@ Enable required post types for auto-fetch. Auto fetch is required to plugin auto
 
 When the MySQL native vector backend is active, AI Search ranks posts by the closest indexed fragment in the live generation. Servers with `DISTANCE()` can rank in SQL, with exact verification when scores are close. MySQL Community ranks in PHP. WordPress keeps its keyword results when semantic retrieval fails or produces no usable post IDs. [Native retrieval contract](specs/SEARCH-003.md)
 
-### MariaDB native vector storage
+### MariaDB native vector index
 
 The MariaDB vector backend uses the site's WordPress database. It requires MariaDB 11.8 or later with InnoDB and the `SELECT`, `INSERT`, `UPDATE`, `DELETE`, and `CREATE` privileges on that database. Each prepared generation has a Euclidean vector index and can receive a copy of the current index. Earlier generations remain in the database. [MariaDB storage contract](specs/STORE-004.md)
 
-With this backend selected, WordPress serves keyword results until native semantic retrieval is implemented. The `jet-ai-search/search-failed` hook reports that semantic search is unavailable. [MariaDB retrieval contract](specs/SEARCH-004.md)
+With this backend selected, AI Search asks the vector index for the nearest fragments of the live generation and returns each matching post once, ranked by its closest fragment. Results are approximate, so a relevant post can occasionally be missing. Every returned post matches the requested post types and is strictly within the strictness threshold. WordPress keeps its keyword results when retrieval fails or returns no posts. [MariaDB retrieval contract](specs/SEARCH-004.md)
 
 ### Allow to search by custom field values
 

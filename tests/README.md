@@ -35,7 +35,7 @@ tests/bin/test-servers.sh stop
 
 The servers ignore any global `my.cnf` (`--no-defaults`).
 
-## MariaDB native vector storage verification
+## MariaDB native vector verification
 
 Install the keg-only `mariadb@11.8` formula or set `MARIADB_VECTOR_BIN` to the path of a MariaDB 11.8 or later `mariadbd` binary. Use unused loopback ports and a temporary server state directory. The MySQL 9 and MariaDB 10.11 processes provide unsupported-probe fixtures. Port `13310` hosts the disposable WordPress install and the native vector integration tests.
 
@@ -48,12 +48,16 @@ export JET_AI_SEARCH_TEST_MARIADB_VECTOR=1
 export JET_AI_SEARCH_TEST_DB_HOST=127.0.0.1:13310
 export JET_AI_SEARCH_TEST_DB_NAME=jet_ai_search_mariadb_tests
 vendor/bin/phpunit --group mariadb-vector --exclude-group slow
+vendor/bin/phpunit --filter MariaDBVectorSearchTest
 vendor/bin/phpunit --group slow --filter MariaDBVectorClearVolumeTest
+vendor/bin/phpunit --group slow --filter MariaDBVectorSearchBenchmarkTest
 
 tests/bin/test-servers.sh stop
 ```
 
-The fixture administrator creates and removes temporary users, roles and prefixed tables. One probe and lifecycle case uses a separate account with only the documented effective privileges. Two worker processes race independent database connections, and the WordPress search case supplies a deterministic embedding in-process. The volume case creates 100,000 fragments with 1,536 coordinates each and can take several minutes. [Acceptance record](STORE-004-acceptance.md)
+The fixture administrator creates and removes temporary users, roles and prefixed tables. One probe and lifecycle case uses a separate account with only the documented effective privileges. Two worker processes race independent database connections, and the WordPress search case supplies a deterministic embedding in-process. The volume case creates 100,000 fragments with 1,536 coordinates each and can take several minutes. [Storage acceptance record](STORE-004-acceptance.md)
+
+`MariaDBVectorSearchTest` scripts retrieval rows with `Fake_Wpdb` to check candidate windows, input validation and failures. The retrieval integration cases record every nearest-neighbor statement through `MariaDB_Search_Wpdb`. AC-19 commits a replacement on a second connection while a search is paused after its first round. The benchmark seeds 1,000, 10,000 and 100,000 clustered fragments into both `mariadb_vector` and `mysql_scan` on the same server. It prints recall at 10 against the exact scan, rounds, distinct candidate rows, rows fetched across rounds, and nearest-rank p50 and p95 retrieval latency, for unfiltered and filtered searches. The 100,000-fragment case takes tens of minutes. [Retrieval acceptance record](SEARCH-004-acceptance.md)
 
 `DISTANCE()` exists only on MySQL HeatWave and MySQL AI. The Community suite exercises the PHP path and runs the ranking SQL with controlled native scores to verify the query's behavior. Unit tests also check prepared inputs, routing, and the PHP fallback after a failed ranking statement.
 

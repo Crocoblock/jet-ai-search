@@ -133,8 +133,8 @@ class MariaDBVectorProbeTest extends TestCase {
 		$this->assertSame( [], $db->queries_matching( '/^\s*(CREATE|ALTER|DROP|TRUNCATE|INSERT|UPDATE|DELETE|START)\b/i' ) );
 	}
 
-	/** AC-12 and AC-25: validate before writes and return a query-free search error. */
-	public function test_ac12_validation_and_ac25_search_do_not_issue_sql() {
+	/** AC-12: validate a replacement before any write statement. */
+	public function test_ac12_validation_does_not_issue_sql() {
 		$db = $this->capable( '11.8.0-MariaDB', 'wptests_' );
 		$db->on( '/SELECT .*state.*live/i', [ [
 			'generation' => '1', 'schema_version' => '1', 'model' => 'text-embedding-3-small',
@@ -146,11 +146,6 @@ class MariaDBVectorProbeTest extends TestCase {
 		$this->assertNotNull( $descriptor, 'The MariaDB strategy is missing from the registry.' );
 		$index = ( new $descriptor( $db ) )->create_index();
 		$db->log = [];
-		$search = $index->search( Vectors::make( 1 ) );
-		$this->assertInstanceOf( \WP_Error::class, $search );
-		$this->assertStringContainsStringIgnoringCase( 'semantic search is not yet available', $search->get_error_message() );
-		$this->assertSame( 'mariadb_vector', $search->get_error_data()['backend'] );
-		$this->assertSame( 1, $search->get_error_data()['generation'] );
 		$invalid = Vectors::fragment( 10, 'post', 2 );
 		$invalid['embedding'][0] = '0.12';
 		$this->assertInstanceOf( \WP_Error::class, $index->replace_post_fragments( 10, [ Vectors::fragment( 10, 'post', 1 ), $invalid ] ) );

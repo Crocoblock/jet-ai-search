@@ -3,7 +3,7 @@ id: STORE-004
 type: storage
 relationships: ["STORE-001", "STORE-002", "STORE-003", "ADMIN-001", "INDEX-001", "PARSE-001", "SEARCH-001", "SEARCH-004"]
 implements_with: {}
-acceptance_criteria: ["AC-01 Registered descriptor", "AC-02 Read-only probe of a capable fresh server", "AC-03 Unsupported environments give a reason", "AC-04 Server identity and version parsing", "AC-05 Unusable live generation is reported, not hidden", "AC-06 Prepare an empty target generation", "AC-07 Readiness status", "AC-08 Failed provisioning keeps the current selection", "AC-09 Activation", "AC-10 Repeated replacement", "AC-11 Concurrent replacement of one post", "AC-12 Validation before commit", "AC-13 Injected write failure", "AC-14 Empty replacement and repeated deletion", "AC-15 Distinct counts by type", "AC-16 Clear", "AC-17 Export across page boundaries", "AC-18 Corrupt rows fail the batch", "AC-19 Consistent export of one post", "AC-20 Site and generation isolation", "AC-21 Bound values and trusted identifiers", "AC-22 Safe diagnostics", "AC-23 Old generations are kept", "AC-24 Copy from the stock index", "AC-25 Search before SEARCH-004"]
+acceptance_criteria: ["AC-01 Registered descriptor", "AC-02 Read-only probe of a capable fresh server", "AC-03 Unsupported environments give a reason", "AC-04 Server identity and version parsing", "AC-05 Unusable live generation is reported, not hidden", "AC-06 Prepare an empty target generation", "AC-07 Readiness status", "AC-08 Failed provisioning keeps the current selection", "AC-09 Activation", "AC-10 Repeated replacement", "AC-11 Concurrent replacement of one post", "AC-12 Validation before commit", "AC-13 Injected write failure", "AC-14 Empty replacement and repeated deletion", "AC-15 Distinct counts by type", "AC-16 Clear", "AC-17 Export across page boundaries", "AC-18 Corrupt rows fail the batch", "AC-19 Consistent export of one post", "AC-20 Site and generation isolation", "AC-21 Bound values and trusted identifiers", "AC-22 Safe diagnostics", "AC-23 Old generations are kept", "AC-24 Copy from the stock index"]
 ---
 
 # STORE-004. MariaDB native vector index storage
@@ -41,7 +41,6 @@ The backend uses the WordPress database connection (`$wpdb`). It has no separate
 - Implement every shared index operation with the failure semantics in STORE-001: per-post atomic replacement, idempotent deletion, distinct counts, clear, and complete export for migration.
 - Keep each site's data and each generation separate.
 - Report a live generation whose table, metadata or vector index is missing or incompatible as unusable, never as empty, and never report such a generation as ready for activation.
-- Until [SEARCH-004](SEARCH-004.md) is implemented, report search on this backend as unavailable, so WordPress keeps keyword search, instead of returning an empty result.
 
 ## Non-goals
 
@@ -174,10 +173,10 @@ All operations act on exactly one generation of the current site and bind every 
 - **`clear()`.** Removes every fragment of this generation, and so every vector index entry, in bounded batches. The table and its vector index remain, and the generation stays usable and ready without a new prepare. Clear must complete for a generation of 100,000 fragments at D = 1536. It does not use `TRUNCATE`, which needs the `DROP` privilege. A failure returns a `WP_Error`.
 - **`read_post_batch(after_post_id, limit)`.**
   - Select up to `limit` distinct post IDs greater than the cursor, in ascending order.
-  - Return each selected post's complete fragments in ordinal order with decoded embeddings. Read the batch from one consistent snapshot, so a replacement committed during the read is seen whole or not at all.
+  - Return each selected post's complete fragments in ordinal order with decoded embeddings. Read the batch from one consistent snapshot, so a replacement committed during the read is seen whole or not at all. A connection with an open transaction returns a `WP_Error` instead, because starting the snapshot would commit that transaction.
   - `done` is true when no post ID greater than the batch's last post ID exists.
   - A row whose embedding does not decode to D finite numbers, or whose required fields are NULL, makes the whole batch return a `WP_Error` that names the post ID. No partial batch is returned.
-- **`search(embedding, options)`.** Retrieval is specified in [SEARCH-004](SEARCH-004.md). Until SEARCH-004 is implemented, `search()` on a usable live or staging generation returns a `WP_Error` stating that semantic search is not yet available for this backend, with the backend ID and generation number in its data, before any database statement. It never returns `[]`, which would read as a successful search with no matches. Through [SEARCH-001](SEARCH-001.md#wordpress-integration), WordPress keeps the original keyword search and fires `jet-ai-search/search-failed`. On an unusable generation, `search()` returns the unusable-generation error like every other operation.
+- **`search(embedding, options)`.** Retrieval on a usable live or staging generation is specified in [SEARCH-004](SEARCH-004.md). On an unusable generation, `search()` returns the unusable-generation error like every other operation.
 
 ### Errors
 
@@ -246,10 +245,9 @@ Fixture notes: “capable MariaDB” means a disposable MariaDB 11.8 or later se
 - [ ] **AC-19 Consistent export of one post:** Given post 10 holds set A, when `read_post_batch(9, 1)` runs while another connection repeatedly commits replacements of post 10 with sets B and A, then every batch holds exactly A or exactly B.
 - [ ] **AC-20 Site and generation isolation:** Given site A's live generation, site A's staging generation and site B's live generation each hold post 10, when site A's live strategy replaces, deletes, counts, exports and clears, then only site A's live generation changes or is reported.
 - [ ] **AC-21 Bound values and trusted identifiers:** Given a fragment whose title, URL and text contain `'`, `"`, `\`, `;`, `--`, a NUL byte and non-ASCII text, when it is replaced and exported, then the values round-trip byte for byte. Given a `$wpdb->prefix` containing a character outside `[A-Za-z0-9_]`, the probe reports unsupported and no SQL uses that prefix.
-- [ ] **AC-22 Safe diagnostics:** Given any failure in AC-03, AC-05, AC-07, AC-08, AC-09, AC-12, AC-13, AC-15, AC-16 or AC-25, the returned reason or `WP_Error` message contains no SQL statement, table name, credential or raw server error text. For storage failures, the raw server error and the backend ID `mariadb_vector` are present in the error data, and so is the generation number whenever one was assigned (AC-08 states the one case without it).
+- [ ] **AC-22 Safe diagnostics:** Given any failure in AC-03, AC-05, AC-07, AC-08, AC-09, AC-12, AC-13, AC-15 or AC-16, the returned reason or `WP_Error` message contains no SQL statement, table name, credential or raw server error text. For storage failures, the raw server error and the backend ID `mariadb_vector` are present in the error data, and so is the generation number whenever one was assigned (AC-08 states the one case without it).
 - [ ] **AC-23 Old generations are kept:** Given site A has a staging generation left by a failed switch (with rows) and a live generation from an earlier period when `mariadb_vector` was active, while `mysql_scan` is active, when prepare runs again, then both earlier tables, their rows, indexes and metadata are unchanged, and the new staging generation is a different, empty table.
 - [ ] **AC-24 Copy from the stock index:** Given a site on `mysql_scan` with indexed posts of two types, when every batch from its `read_post_batch()` is written through a prepared `mariadb_vector` target's `replace_post_fragments()` and the target is activated, then the target's counts equal the source counts and its export returns every source post with equal metadata and float32-equal embeddings.
-- [ ] **AC-25 Search before SEARCH-004:** Given `mariadb_vector` active with a usable, populated live generation and SEARCH-004 not implemented, a direct `search()` with a valid embedding returns a `WP_Error`, not `[]`, and issues no database statement. Its message says semantic search is not yet available for this backend, and its data has the backend ID and generation number. An AI-eligible WordPress search with a visible keyword match returns the keyword results, fires `jet-ai-search/search-failed` once with that error and exposes it through `get_last_error()`.
 
 ---
 
@@ -277,7 +275,6 @@ Test levels:
 | AC-20 | MariaDB integration | Shared operations | Second site with another prefix, plus a staging generation. |
 | AC-22 | PHP unit, MariaDB integration | Same as each referenced criterion | Assert on message text and on error data. |
 | AC-24 | MariaDB integration | `mysql_scan` export, target `replace_post_fragments()`, activate | `mysql_scan` and `mariadb_vector` on the same MariaDB test database with two post types. |
-| AC-25 | PHP unit, WordPress integration | `search()` on the live strategy; `pre_get_posts` | Unit: usable live strategy with the query log, a valid embedding. WordPress: a test install on the MariaDB server with `mariadb_vector` active, a controlled embedding response and a keyword-matching visible post. |
 
 ---
 

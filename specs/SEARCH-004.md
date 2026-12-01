@@ -3,14 +3,14 @@ id: SEARCH-004
 type: search
 relationships: ["SEARCH-001", "SEARCH-002", "SEARCH-003", "STORE-001", "STORE-004", "ADMIN-001"]
 implements_with: {}
-acceptance_criteria: ["AC-01 Native indexed retrieval", "AC-02 Ranked distinct hits", "AC-03 Post-type eligibility", "AC-04 Strict cutoff", "AC-05 Query precision", "AC-06 Crowded first window", "AC-07 Selective filter", "AC-08 Candidate rounds", "AC-09 Omitted and unlimited options", "AC-10 Invalid embedding", "AC-11 Empty results", "AC-12 Unavailable live generation", "AC-13 Lost or mismatched vector index", "AC-14 Failed retrieval statement", "AC-15 Invalid retrieved row", "AC-16 Safe SQL values", "AC-17 Site and generation isolation", "AC-18 Explicit staging strategy", "AC-19 Consistent read across rounds", "AC-20 WordPress ranking and fallback", "AC-21 Recall and latency measurements"]
+acceptance_criteria: ["AC-01 Native indexed retrieval", "AC-02 Ranked distinct hits", "AC-03 Post-type eligibility", "AC-04 Strict cutoff", "AC-05 Query precision", "AC-06 Crowded first window", "AC-07 Selective filter", "AC-08 Candidate rounds", "AC-09 Omitted and unlimited options", "AC-10 Invalid embedding", "AC-11 Empty results", "AC-12 Unavailable live generation", "AC-13 Lost or mismatched vector index", "AC-14 Failed retrieval statement", "AC-15 Invalid retrieved row", "AC-16 Safe SQL values", "AC-17 Site and generation isolation", "AC-18 Explicit staging strategy", "AC-19 Consistent read across rounds", "AC-20 WordPress ranking and fallback", "AC-21 Recall and latency measurements", "AC-22 Open caller transaction"]
 ---
 
 # SEARCH-004. MariaDB native vector index retrieval
 
 ## Status
 
-- Last updated: 2026-11-30
+- Last updated: 2026-12-01
 - Prerequisite: the `mariadb_vector` backend from [STORE-004](STORE-004.md) must be implemented first. That includes the registered descriptor, per-site live and staging generations with their metadata, the `VECTOR(D)` column and its Euclidean vector index, and the shared write operations. This spec adds retrieval only. Its fixtures are seeded through STORE-004's target lifecycle and `replace_post_fragments()`.
 - Related
   - [SEARCH-001 · Shared semantic search contract](SEARCH-001.md) defines the search input and output, the search entry points and the keyword fallback.
@@ -59,7 +59,7 @@ A visitor whose search is eligible for semantic ranking sees matching WordPress 
 ### Entry points
 
 - `Handle_Search::handle_search()` on `pre_get_posts` and `Handle_Search::get_results()` resolve the active strategy through the registry and call `search()` with the query embedding, the post-type restriction, saved `strictness` as a float threshold and saved `limit` as an integer. This behavior is unchanged and applies when `mariadb_vector` is the active backend. [Search handler](../includes/handle-search.php) · [Registry](../includes/vector-index/registry.php)
-- The retrieval entry point is `Index_Interface::search(embedding, options)` on the strategy that `mariadb_vector` creates for the live generation. [Shared interface](../includes/vector-index/index-interface.php) This replaces the interim "semantic search is not yet available" error that STORE-004 defines for `search()` before this spec is implemented. [Interim search contract](STORE-004.md#shared-index-operations)
+- The retrieval entry point is `Index_Interface::search(embedding, options)` on the strategy that `mariadb_vector` creates for the live generation. [Shared interface](../includes/vector-index/index-interface.php)
 - A strategy explicitly obtained through the backend's target lifecycle (`get_target_index()`) searches its own staging generation under the same rules. WordPress requests resolve only the active strategy. [Target lifecycle](STORE-001.md#target-lifecycle)
 
 ### Input validation and options
@@ -79,6 +79,8 @@ A visitor whose search is eligible for semantic ranking sees matching WordPress 
   4. K = 4096.
 - Otherwise, run the next round. A selective post type can therefore yield fewer than `limit` posts at the cap. An out-of-scope post is never returned to fill the limit.
 - All rounds of one search read one committed view of the bound generation. A replacement or clear committed after the first round becomes visible to a later search.
+- Inside that view and before the first round, confirm that the bound table still has a usable Euclidean vector key on `embedding`, so a key dropped or replaced after the strategy was resolved fails the search. The check holds the table's metadata lock until the search ends.
+- The view must not be started on a connection with an open transaction, because starting it would commit that transaction.
 
 ### Ranking
 
@@ -93,7 +95,9 @@ A visitor whose search is eligible for semantic ranking sees matching WordPress 
   - An invalid query embedding.
   - A live generation that STORE-004 defines as unusable: missing or incompatible metadata, or a missing table. [Usable live generation](STORE-004.md#usable-live-generation)
   - A live table whose vector index is missing, is not on `embedding`, or uses a metric other than Euclidean, which STORE-004 also defines as unusable. Search never answers through a full-table scan in place of the index.
-  - A failed retrieval statement in any round, including after earlier rounds succeeded.
+  - A vector index found missing or non-Euclidean by the check inside the search's view, including one dropped or replaced after the strategy was resolved.
+  - A failed retrieval statement in any round, including after earlier rounds succeeded, and a statement canceled by a WordPress `query` filter.
+  - A connection with an open transaction when the search starts. The caller's transaction stays open and uncommitted.
   - A retrieved row whose post ID is not a positive integer or whose distance is missing, nonnumeric or non-finite.
 - Searches never return partial hits. Search performs no DDL, creates no table and changes no option.
 - A `WP_Error` message is safe to display. It contains no SQL text, table names, credentials, raw database error or query embedding. Its data holds the backend ID `mariadb_vector`, the generation number when known and the raw database error when there is one. [Storage error contract](STORE-004.md#errors)
@@ -110,14 +114,14 @@ A visitor whose search is eligible for semantic ranking sees matching WordPress 
 
 ## Performance considerations
 
-- Each round costs one indexed nearest-neighbor query. A search issues at most 8 rounds (K = 32 to 4096) and reads at most 4096 distinct fragment rows. Only identity, post type, post ID and distance are fetched, never embeddings or fragment text.
+- Each round costs one indexed nearest-neighbor query. A search also issues one transaction-state query and one `EXPLAIN` key check, and at most 8 rounds (K = 32 to 4096) and reads at most 4096 distinct fragment rows. Only identity, post type, post ID and distance are fetched, never embeddings or fragment text.
 - Retrieval keeps at most the merged candidate rows of the current search in memory.
 - The candidate defaults are starting values to be validated with the measurements below.
 
 ## Observability / debugging
 
 - Operational failures reach operators through `jet-ai-search/search-failed` and `Handle_Search::get_last_error()`, with diagnostic details in error data.
-- The measurement run records, for each corpus size, post-level recall at 10 against the `mysql_scan` exact scan on the same embeddings and queries, separately for unfiltered and filtered searches. It also records the rounds and candidate rows per search, the server version, and p50 and p95 retrieval latency. Query embedding time is excluded.
+- The measurement run records, for each corpus size, post-level recall at 10 against the `mysql_scan` exact scan on the same embeddings and queries, separately for unfiltered and filtered searches. It also records the rounds, distinct candidate rows and rows fetched across all rounds per search, the server version, and p50 and p95 retrieval latency. Query embedding time is excluded.
 
 ## Acceptance criteria
 
@@ -147,15 +151,16 @@ Crowded fixture: post 10 (`post`) has 40 fragments at `[k/1024, 0]` for k = 1…
 - [ ] **AC-10 Invalid embedding:** Given a usable live strategy, a `search()` with D−1 or D+1 coordinates, or with a coordinate of NaN, positive or negative infinity, `1e39`, a numeric string or another nonnumeric value, returns `WP_Error` before issuing any database statement from `search()`.
 - [ ] **AC-11 Empty results:** Given an empty live table, or a populated table with no rows of the requested type, a valid search returns exactly `[]`, not a `WP_Error`.
 - [ ] **AC-12 Unavailable live generation:** Given `mariadb_vector` selected and live metadata missing, an incompatible schema version, model or dimension, or a missing live table, resolving the strategy and calling `search()` returns `WP_Error` and creates no table.
-- [ ] **AC-13 Lost or mismatched vector index:** Given a populated live generation whose vector index has been dropped after provisioning, or replaced by a vector index with `DISTANCE=COSINE`, a search returns `WP_Error` and no hits.
-- [ ] **AC-14 Failed retrieval statement:** Given the crowded fixture, when the first retrieval statement fails, and separately when the second fails after the first succeeded, `search()` returns `WP_Error` with no partial hits. Its message contains none of the SQL text, table name, credentials, raw database error or query embedding. Its data contains the raw database error, the backend ID `mariadb_vector` and the live generation number.
+- [ ] **AC-13 Lost or mismatched vector index:** Given a populated live generation whose vector index has been dropped after provisioning, or replaced by a vector index with `DISTANCE=COSINE`, a search returns `WP_Error` and no hits. This also holds when the change happens after the strategy was resolved, and no candidate statement is issued.
+- [ ] **AC-14 Failed retrieval statement:** Given the crowded fixture, when the first retrieval statement fails, and separately when the second fails after the first succeeded, `search()` returns `WP_Error` with no partial hits. Its message contains none of the SQL text, table name, credentials, raw database error or query embedding. Its data contains the raw database error, the backend ID `mariadb_vector` and the live generation number. When a `query` filter cancels the first or the second retrieval statement, `search()` also returns `WP_Error` with no partial hits.
 - [ ] **AC-15 Invalid retrieved row:** Given scripted retrieval rows where one row's distance is NULL, nonnumeric, NaN or infinite, or its post ID is zero or nonnumeric, `search()` returns `WP_Error` with no hits, even if other rows qualify.
 - [ ] **AC-16 Safe SQL values:** Given two fragments at distance 0.125 with types `post` and `po'st) OR (1=1`, a search for `['po\'st) OR (1=1']` returns only the second fragment's post. The query vector and post-type values reach SQL only as prepared values.
 - [ ] **AC-17 Site and generation isolation:** Given distinct qualifying posts in site A's live, staging and retired `mariadb_vector` generations and in site B's live generation, a search through site A's active strategy returns only the site A live post.
 - [ ] **AC-18 Explicit staging strategy:** Given a live generation containing post 10 and a staging generation containing post 20, each with a qualifying fragment, `get_target_index()` followed by `search()` returns only post 20. A search through the active strategy returns only post 10.
 - [ ] **AC-19 Consistent read across rounds:** Given the crowded fixture at threshold 0.5 and limit 3, pause a search after its first round. On a separate connection, commit a replacement of post 20 with one fragment at `[0.4375, 0]`. The paused search returns `[(10, 0.0009765625), (20, 0.25), (30, 0.3125)]`, and a later search returns `[(10, 0.0009765625), (30, 0.3125), (40, 0.375)]`.
 - [ ] **AC-20 WordPress ranking and fallback:** Given `mariadb_vector` active, an AI-eligible WordPress search with a controlled query embedding, `post_type=post` and saved strictness 0.45 and limit 4, the `pre_get_posts` path continues to call the live strategy's `search()` with that embedding, `['post']`, float 0.45 and integer 4, and WordPress returns the hits in rank order. When retrieval returns `[]`, WordPress continues to return the original keyword results and no failure action fires. When retrieval returns a `WP_Error`, it continues to return the keyword results, fires `jet-ai-search/search-failed` once with that error and exposes it through `get_last_error()`.
-- [ ] **AC-21 Recall and latency measurements:** Given disposable live generations of 1,000, 10,000 and 100,000 fragments built from one deterministic D-dimensional corpus with at least two post types, and the same embeddings indexed in `mysql_scan`, a measurement run over a fixed set of precomputed queries reports, for each size: post-level recall at 10 against `mysql_scan`, separately for unfiltered and filtered searches; rounds and candidate rows per search; and p50 and p95 retrieval latency excluding query embedding time. The numbers are recorded and do not decide pass or fail.
+- [ ] **AC-21 Recall and latency measurements:** Given disposable live generations of 1,000, 10,000 and 100,000 fragments built from one deterministic D-dimensional corpus with at least two post types, and the same embeddings indexed in `mysql_scan`, a measurement run over a fixed set of precomputed queries reports, for each size: post-level recall at 10 against `mysql_scan`, separately for unfiltered and filtered searches; rounds, distinct candidate rows and rows fetched across rounds per search; and p50 and p95 retrieval latency excluding query embedding time. The numbers are recorded and do not decide pass or fail.
+- [ ] **AC-22 Open caller transaction:** Given the shared fixture and a connection on which the caller has started a transaction and inserted a row, `search()` returns `WP_Error` and issues no retrieval statement. The caller's transaction is still open, and rolling it back removes the inserted row.
 
 ## Test plan
 
@@ -168,14 +173,15 @@ Environment: database integration needs the disposable MariaDB 11.8 or later ser
 | AC-06, AC-07 | PHP unit and database integration | Call `search()` on the crowded and selective fixtures on real MariaDB and compare results. Use scripted rows in the same nearest-first order to check the `LIMIT` sequence and deduplication. |
 | AC-08, AC-15 | PHP unit | Call `search()` on a live strategy with scripted retrieval rows for each case. Record the issued `LIMIT` values and the result or error. |
 | AC-10 | PHP unit | Call `search()` on a usable strategy with each invalid embedding and check that no statement was issued during the call. |
-| AC-12, AC-13 | Database integration | Resolve the active strategy after removing or altering metadata, dropping the table, dropping the vector index, or recreating it with `DISTANCE=COSINE`. Call `search()` and compare the schema before and after. |
-| AC-14 | PHP unit and database integration | Inject a failure into the first and into the second retrieval statement. Inspect the error message and data, and check that no hits are returned. |
+| AC-12, AC-13 | Database integration | Resolve the active strategy after removing or altering metadata, dropping the table, dropping the vector index, or recreating it with `DISTANCE=COSINE`. Call `search()` and compare the schema before and after. Repeat the index damage after resolving the strategy. A unit test scripts a key check without a key. |
+| AC-14 | PHP unit and database integration | Inject a failure into the first and into the second retrieval statement. Inspect the error message and data, and check that no hits are returned. Cancel each statement through a `query` filter on real MariaDB. |
+| AC-22 | PHP unit and database integration | Start a transaction and insert into a scratch table on the fixture connection, call `search()`, then roll back and count the rows. A unit test scripts an active transaction and checks that no transaction statement is issued. |
 | AC-16 | Database integration | Seed the literal post-type values and search for the punctuation value. A unit test checks that the value appears only in bound parameters. |
 | AC-17, AC-18 | Database integration | Use two table prefixes on the same server, with live, staging and retired generations from STORE-004. Search through the active and the target strategies. |
 | AC-19 | Database integration | Run `search()` on one connection with a hook or test seam that pauses after the first round. Commit the replacement on a second connection, then finish the search and run a new one. |
 | AC-20 | WordPress integration | Run through `pre_get_posts` on a WordPress test install whose database is the vector-capable MariaDB server, with a controlled embedding response. Inspect the arguments passed to `search()`, the returned posts, the failure action and `get_last_error()`. |
 | AC-20 | Manual QA | On an authorized local WordPress site running MariaDB 11.8 or later with an API key and `mariadb_vector` active, fetch a test post type and search for an indexed post: it appears through semantic ranking. Set strictness to 0 and search for a literal keyword in a visible post: WordPress returns the keyword match. |
-| AC-21 | Manual QA (slow benchmark) | On disposable MariaDB and MySQL servers, seed each size with the same corpus in `mariadb_vector` and `mysql_scan`. Run repeated `search()` calls with the precomputed queries, filtered and unfiltered, after warmup. Record the server version, sizes, recall, rounds, candidate rows and nearest-rank p50 and p95. |
+| AC-21 | Manual QA (slow benchmark) | On disposable MariaDB and MySQL servers, seed each size with the same corpus in `mariadb_vector` and `mysql_scan`. Run repeated `search()` calls with the precomputed queries, filtered and unfiltered, after warmup. Record the server version, sizes, recall, rounds, candidate and fetched rows and nearest-rank p50 and p95. |
 
 ## Open questions / TODO
 
