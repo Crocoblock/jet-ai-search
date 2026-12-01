@@ -57,6 +57,35 @@ class Database {
 	}
 
 	/**
+	 * Refuse to start a transaction while the caller has one open on this connection.
+	 *
+	 * START TRANSACTION implicitly commits an open transaction, which would make the caller's
+	 * unrelated writes permanent. A `query` filter can cancel a statement, and wpdb then returns
+	 * false without clearing the previous statement's result, so only a statement that ran and
+	 * returned 0 permits the transaction.
+	 *
+	 * @param string $code Operation-specific error class.
+	 * @param string $message Safe message when the check itself fails.
+	 * @param string $open_message Safe message when a transaction is open.
+	 * @param int|null $generation Generation, when known.
+	 * @return \WP_Error|null Null when the transaction may start. On an error the caller must not
+	 *                        issue START TRANSACTION, COMMIT or ROLLBACK.
+	 */
+	public function refuse_open_transaction( $code, $message, $open_message, $generation = null ) {
+		$db = $this->wpdb;
+		if ( false === $db->query( 'SELECT @@in_transaction AS active' ) || '' !== $db->last_error ) {
+			return $this->failure( $code, $message, $generation );
+		}
+		$active = ( (array) $db->last_result )[0]->active ?? null;
+		if ( '0' !== (string) $active ) {
+			return null === $active
+				? $this->failure( $code, $message, $generation )
+				: self::error( $code, $open_message, $generation );
+		}
+		return null;
+	}
+
+	/**
 	 * Construct an error without disclosing database details in its message.
 	 *
 	 * @param string $code Operation-specific error class.

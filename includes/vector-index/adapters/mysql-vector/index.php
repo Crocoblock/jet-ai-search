@@ -4,6 +4,7 @@ namespace JET_AI_Search\Vector_Index\Adapters\Mysql_Vector;
 use JET_AI_Search\Settings;
 use JET_AI_Search\Vector_Index\Adapters\Mysql_Scan\Index as Scan_Index;
 use JET_AI_Search\Vector_Index\Index_Interface;
+use JET_AI_Search\Vector_Index\Transaction;
 
 // If this file is called directly, abort.
 if ( ! defined( 'WPINC' ) ) {
@@ -139,6 +140,15 @@ class Index implements Index_Interface {
 		$wpdb  = $this->wpdb;
 		$table = $this->table();
 
+		$refused = $this->prepare_transaction(
+			Transaction::READ_WRITE,
+			__( 'Could not start writing to the vector index.', 'jet-ai-search' ),
+			__( 'The vector index cannot be changed while another database transaction is open on this connection.', 'jet-ai-search' )
+		);
+		if ( $refused ) {
+			return $refused;
+		}
+
 		if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
 			return $this->storage_error( __( 'Could not start writing to the vector index.', 'jet-ai-search' ) );
 		}
@@ -190,6 +200,15 @@ class Index implements Index_Interface {
 		$limit         = max( 1, (int) $limit );
 		$wpdb          = $this->wpdb;
 		$table         = $this->table();
+
+		$refused = $this->prepare_transaction(
+			Transaction::SNAPSHOT,
+			__( 'Could not read the vector index.', 'jet-ai-search' ),
+			__( 'The vector index cannot be read while another database transaction is open on this connection.', 'jet-ai-search' )
+		);
+		if ( $refused ) {
+			return $refused;
+		}
 
 		if ( false === $wpdb->query( 'START TRANSACTION WITH CONSISTENT SNAPSHOT' ) ) {
 			return $this->storage_error( __( 'Could not read the vector index.', 'jet-ai-search' ) );
@@ -439,9 +458,13 @@ class Index implements Index_Interface {
 
 		$wpdb = $this->wpdb;
 
-		// The one-shot SET refuses an existing transaction without committing its work.
-		if ( false === $wpdb->query( 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ' ) ) {
-			return $this->storage_error( $message );
+		$refused = $this->prepare_transaction(
+			Transaction::SNAPSHOT,
+			$message,
+			__( 'The vector index cannot be searched while another database transaction is open on this connection.', 'jet-ai-search' )
+		);
+		if ( $refused ) {
+			return $refused;
 		}
 		$connection = $wpdb->dbh;
 		if ( false === $wpdb->query( 'START TRANSACTION READ ONLY, WITH CONSISTENT SNAPSHOT' ) ) {
@@ -656,6 +679,23 @@ class Index implements Index_Interface {
 		$error = $this->storage_error( $message );
 		$this->wpdb->query( 'ROLLBACK' );
 		return $error;
+	}
+
+	/**
+	 * Set up the next transaction, or refuse when the caller left one open on this connection.
+	 *
+	 * @param  string $characteristic Transaction::READ_WRITE or Transaction::SNAPSHOT.
+	 * @param  string $message        Display-safe message for any other failure.
+	 * @param  string $open_message   Display-safe message for an open caller transaction.
+	 * @return \WP_Error|null Null when the transaction may start. On an error no transaction
+	 *                        statement may follow, so the caller's work stays uncommitted.
+	 */
+	private function prepare_transaction( $characteristic, $message, $open_message ) {
+		$refusal = Transaction::prepare( $this->wpdb, $characteristic );
+		if ( null === $refusal ) {
+			return null;
+		}
+		return $this->storage_error( Transaction::OPEN === $refusal ? $open_message : $message );
 	}
 
 	/**

@@ -3,14 +3,14 @@ id: STORE-003
 type: storage
 relationships: ["STORE-001", "STORE-002", "ADMIN-001", "INDEX-001", "PARSE-001", "SEARCH-001", "SEARCH-003"]
 implements_with: {"files": ["includes/vector-index/adapters/mysql-vector/adapter.php", "includes/vector-index/adapters/mysql-vector/generations.php", "includes/vector-index/adapters/mysql-vector/index.php", "includes/vector-index/target-lifecycle.php", "includes/vector-index/registry.php"]}
-acceptance_criteria: ["AC-01 Registered descriptor", "AC-02 Read-only probe of a capable fresh server", "AC-03 Unsupported environments give a reason", "AC-04 Unusable live generation is reported, not hidden", "AC-05 Prepare an empty target generation", "AC-06 Readiness status", "AC-07 Failed provisioning keeps the current selection", "AC-08 Activation", "AC-09 Repeated replacement", "AC-10 Concurrent replacement of one post", "AC-11 Validation before commit", "AC-12 Injected write failure", "AC-13 Empty replacement and repeated deletion", "AC-14 Distinct counts by type", "AC-15 Clear", "AC-16 Export across page boundaries", "AC-17 Corrupt rows fail the batch", "AC-18 Consistent export of one post", "AC-19 Site and generation isolation", "AC-20 Bound values and trusted identifiers", "AC-21 Safe diagnostics", "AC-22 Old generations are kept", "AC-23 Saved distance capability", "AC-24 End-to-end switch"]
+acceptance_criteria: ["AC-01 Registered descriptor", "AC-02 Read-only probe of a capable fresh server", "AC-03 Unsupported environments give a reason", "AC-04 Unusable live generation is reported, not hidden", "AC-05 Prepare an empty target generation", "AC-06 Readiness status", "AC-07 Failed provisioning keeps the current selection", "AC-08 Activation", "AC-09 Repeated replacement", "AC-10 Concurrent replacement of one post", "AC-11 Validation before commit", "AC-12 Injected write failure", "AC-13 Empty replacement and repeated deletion", "AC-14 Distinct counts by type", "AC-15 Clear", "AC-16 Export across page boundaries", "AC-17 Corrupt rows fail the batch", "AC-18 Consistent export of one post", "AC-19 Site and generation isolation", "AC-20 Bound values and trusted identifiers", "AC-21 Safe diagnostics", "AC-22 Old generations are kept", "AC-23 Saved distance capability", "AC-24 End-to-end switch", "AC-25 Caller's open transaction is never committed"]
 ---
 
 # STORE-003. MySQL native vector storage
 
 ## Status
 
-- Last updated: 2026-11-30
+- Last updated: 2026-12-01
 - Related:
   - [STORE-001 · Vector index contract and backend registry](STORE-001.md): registry, shared index contract, switching protocol.
   - [STORE-002 · Stock MySQL and PHP scan storage](STORE-002.md): the default `mysql_scan` backend and its export format, which this backend must match.
@@ -169,6 +169,14 @@ All operations act on exactly one generation of the current site and bind every 
 
 When `mysql_vector` is active and its live generation is unusable, every operation returns a `WP_Error`. It never returns an empty result, and it never provisions a generation outside the switching job.
 
+### Caller transactions
+
+`START TRANSACTION` implicitly commits a transaction that is already open on the connection. A plugin that saves a post inside its own transaction, which triggers auto-fetch and `replace_post_fragments()`, would otherwise have its unrelated writes committed by this backend and lose its ability to roll back.
+
+- Before starting a transaction (replacement, export, activation and search), the backend issues a one-shot `SET TRANSACTION` statement. MySQL refuses it while a transaction is open, without committing anything, and it needs no privilege. Replacement and activation use `SET TRANSACTION READ WRITE`, which leaves the isolation level unchanged. Export and search use `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`, so their snapshot is consistent on a site that defaults to READ COMMITTED.
+- If the statement is refused, the operation returns a `WP_Error` with a safe message saying that another transaction is open on this connection, and it issues no `START TRANSACTION`, `COMMIT` or `ROLLBACK`. The caller's work stays uncommitted. Auto-fetch reports the error through `jet-ai-search/index-failed` like any other failure.
+- Single-statement operations (`delete_post`, an empty replacement, `clear` and counts) start no transaction. Inside a caller's transaction they join it and are rolled back with it.
+
 ### Errors
 
 Failures are `WP_Error` objects whose code identifies the operation's failure class. The message is safe to display: it contains no SQL text, table name, credentials or raw server error. The raw server error, the backend ID and the generation number go in the error data only. Admin surfaces follow [ADMIN-001](ADMIN-001.md) and show only the message.
@@ -232,10 +240,11 @@ Fixture notes: "capable MySQL" means a disposable MySQL Community 9.x server and
 - [ ] **AC-18 Consistent export of one post:** Given post 10 holds set A, when `read_post_batch(9, 1)` runs while another connection repeatedly commits replacements of post 10 with sets B and A, then every batch holds exactly A or exactly B.
 - [ ] **AC-19 Site and generation isolation:** Given site A's live generation, site A's staging generation and site B's live generation each hold post 10, when site A's live strategy replaces, deletes, counts, exports and clears, then only site A's live generation changes or is reported.
 - [ ] **AC-20 Bound values and trusted identifiers:** Given a fragment whose title, URL and text contain `'`, `"`, `\`, `;`, `--`, a NUL byte and non-ASCII text, when it is replaced and exported, then the values round-trip byte for byte. Given a `$wpdb->prefix` containing a character outside `[A-Za-z0-9_]`, the probe reports unsupported and no SQL uses that prefix.
-- [ ] **AC-21 Safe diagnostics:** Given any failure in AC-03, AC-04, AC-07, AC-11, AC-12, AC-14 or AC-15, the returned reason or `WP_Error` message contains no SQL statement, table name, credential or raw server error text. For storage failures, the raw server error is present in the error data.
+- [ ] **AC-21 Safe diagnostics:** Given any failure in AC-03, AC-04, AC-07, AC-11, AC-12, AC-14, AC-15 or AC-25, the returned reason or `WP_Error` message contains no SQL statement, table name, credential or raw server error text. For storage failures, the raw server error is present in the error data.
 - [ ] **AC-22 Old generations are kept:** Given site A has a staging generation left by a failed switch (with rows) and a live generation from an earlier period when `mysql_vector` was active, while `mysql_scan` is active, when prepare runs again, then both earlier tables and their rows and metadata are unchanged, and the new staging generation is a different, empty table.
 - [ ] **AC-23 Saved distance capability:** Given MySQL Community 9.x, when prepare runs, then the capability option holds the connection's server version and `distance: false`. Given a server whose `DISTANCE(…, 'EUCLIDEAN')` returns the expected value, detection reports `distance: true`. Given a saved record whose server version differs from the connection's, resolving the strategy detects again and saves the new version. Given a saved record with the current version, resolving the strategy runs no detection query.
 - [ ] **AC-24 End-to-end switch:** Given a site on `mysql_scan` with indexed posts of two types, including a manually indexed post whose type has auto-fetch disabled, when an administrator enables `mysql_vector` and the switch completes, then the active backend ID is `mysql_vector`, its counts equal the source counts, and export returns every source post with float32-equal embeddings. This criterion requires the STORE-001 switching job.
+- [ ] **AC-25 Caller's open transaction is never committed:** Given a live generation where post 10 holds set A and post 11 holds set X, a ready staging generation, and a fixture connection that has started a transaction and inserted a row into a scratch table, when `replace_post_fragments(10, B)`, `read_post_batch(0, 10)` or `activate_target(staging)` runs on that connection (one case per call), then the call returns a `WP_Error` whose message passes the AC-21 check. After the fixture rolls back, the scratch row is absent, post 10 still holds A, and the previous live generation is still live with the staging generation still `staging`. Given the same open transaction, `replace_post_fragments(10, [])` and `delete_post(11)` return `true`, and after the rollback posts 10 and 11 are unchanged. With no transaction open, the replacement, export and activation succeed.
 
 ---
 
@@ -263,6 +272,7 @@ Test levels:
 | AC-21 | PHP unit, MySQL integration | Same as each referenced criterion | Assert on message text and on error data. |
 | AC-23 | PHP unit, MySQL integration | Prepare, detection, `create_index()` | Integration on Community for `distance: false` and version refresh. Unit with a scripted `DISTANCE()` answer for `distance: true` and to count detection queries. |
 | AC-24 | Manual QA or MySQL integration | Settings → AI Search, Enable | Requires the STORE-001 switching job. |
+| AC-25 | MySQL integration | Replace, export, activate and delete on the fixture connection | Scratch table created before the caller's `START TRANSACTION`. Assert after the fixture's `ROLLBACK`. |
 
 ---
 

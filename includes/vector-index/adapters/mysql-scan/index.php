@@ -2,6 +2,7 @@
 namespace JET_AI_Search\Vector_Index\Adapters\Mysql_Scan;
 
 use JET_AI_Search\Vector_Index\Index_Interface;
+use JET_AI_Search\Vector_Index\Transaction;
 
 // If this file is called directly, abort.
 if ( ! defined( 'WPINC' ) ) {
@@ -59,6 +60,18 @@ class Index implements Index_Interface {
 			return $this->delete_post( $post_id );
 		}
 
+		// START TRANSACTION and the table's DDL would commit a transaction the caller left open
+		// (STORE-002 Caller transactions). On a refusal no transaction statement may follow.
+		$refusal = Transaction::prepare( $this->wpdb(), Transaction::READ_WRITE );
+
+		if ( Transaction::OPEN === $refusal ) {
+			return $this->db_error( 'The search index cannot be changed while another database transaction is open on this connection.' );
+		}
+
+		if ( null !== $refusal ) {
+			return $this->db_error( 'Could not start writing to the search index.' );
+		}
+
 		if ( ! $this->db->create_table() ) {
 			return $this->db_error( 'Could not create the embeddings index table.' );
 		}
@@ -86,7 +99,9 @@ class Index implements Index_Interface {
 		$table = $this->db->table();
 
 		// Delete + insert in one transaction so a failed write keeps the previous rows (InnoDB).
-		$wpdb->query( 'START TRANSACTION' );
+		if ( false === $wpdb->query( 'START TRANSACTION' ) ) {
+			return $this->db_error( 'Could not start writing to the search index.' );
+		}
 
 		if ( false === $wpdb->delete( $table, [ 'post_id' => $post_id ], [ '%d' ] ) ) {
 			$error = $this->db_error( 'Could not remove previous fragments.' );

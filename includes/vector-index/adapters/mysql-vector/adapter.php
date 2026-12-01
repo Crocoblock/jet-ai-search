@@ -5,6 +5,7 @@ use JET_AI_Search\Data;
 use JET_AI_Search\Plugin;
 use JET_AI_Search\Vector_Index\Adapter as Base_Adapter;
 use JET_AI_Search\Vector_Index\Target_Lifecycle;
+use JET_AI_Search\Vector_Index\Transaction;
 
 // If this file is called directly, abort.
 if ( ! defined( 'WPINC' ) ) {
@@ -416,8 +417,13 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 			return $this->error( 'jet_ai_search_vector_activate', __( 'The new vector index is not ready yet.', 'jet-ai-search' ), [ 'generation' => $target, 'status' => $status['status'] ] );
 		}
 
-		if ( ! $generations->promote( $target ) ) {
-			return $this->error( 'jet_ai_search_vector_activate', __( 'Could not activate the new vector index.', 'jet-ai-search' ), [ 'generation' => $target, 'db_error' => $this->wpdb()->last_error ] );
+		$promoted = $generations->promote( $target );
+
+		if ( true !== $promoted ) {
+			$message = Transaction::OPEN === $promoted
+				? __( 'The new vector index cannot be activated while another database transaction is open on this connection.', 'jet-ai-search' )
+				: __( 'Could not activate the new vector index.', 'jet-ai-search' );
+			return $this->error( 'jet_ai_search_vector_activate', $message, [ 'generation' => $target, 'db_error' => $this->wpdb()->last_error ] );
 		}
 
 		return true;

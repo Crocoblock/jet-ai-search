@@ -2,15 +2,15 @@
 id: STORE-002
 type: storage
 relationships: ["STORE-001", "INDEX-001", "SEARCH-002"]
-implements_with: {"files": ["includes/db.php", "includes/data.php"]}
-acceptance_criteria: ["Existing stock MySQL rows remain usable.", "Two fragments for one post may coexist.", "An unsuccessful replacement preserves the previous rows."]
+implements_with: {"files": ["includes/vector-index/adapters/mysql-scan/db.php", "includes/vector-index/adapters/mysql-scan/index.php", "includes/vector-index/transaction.php"]}
+acceptance_criteria: ["Existing stock MySQL rows remain usable.", "Two fragments for one post may coexist.", "An unsuccessful replacement preserves the previous rows.", "A caller's open transaction is never committed."]
 ---
 
 # STORE-002. Stock MySQL and PHP scan storage
 
 ## Status
 
-- Last updated: 2026-11-30
+- Last updated: 2026-12-01
 - Related [STORE-001 · Vector index contract and backend registry](STORE-001.md), [SEARCH-002 · Stock MySQL search](SEARCH-002.md)
 
 ## Data model
@@ -20,6 +20,14 @@ The `mysql_scan` backend uses `{wpdb prefix}jet_ai_embeddings_index` with the cu
 ## Server-side contract
 
 The strategy uses WordPress's database connection. The existing database helper creates a missing table with `dbDelta`. Replacing a post's rows must fulfill the shared failure semantics in [STORE-001](STORE-001.md). Statistics count distinct post IDs by source, and clear removes all rows in the site-prefixed table. A missing index on a fresh site behaves as an empty index for reads.
+
+### Caller transactions
+
+`START TRANSACTION` implicitly commits a transaction already open on the connection. A plugin that saves a post inside its own transaction, which triggers auto-fetch, would otherwise have its unrelated writes committed and lose its ability to roll back.
+
+- Before provisioning the table and starting the replacement transaction, `replace_post_fragments()` issues a one-shot `SET TRANSACTION READ WRITE`. MySQL and MariaDB refuse it (error 1568) while a transaction is open, it commits nothing, needs no privilege and leaves the isolation level unchanged.
+- If it is refused, the replacement returns a `WP_Error` with a safe message saying that another transaction is open on this connection, and it issues no DDL, `START TRANSACTION`, `COMMIT` or `ROLLBACK`. The caller's work stays uncommitted.
+- Single-statement operations (`delete_post`, an empty replacement, `clear`, counts, export and search) start no transaction. Inside a caller's transaction they join it and are rolled back with it.
 
 ## Availability and migration
 
@@ -40,7 +48,10 @@ The legacy `ai_embeddings_install_table` GET trigger registers an `init` callbac
 - [ ] Two fragments for one post can coexist, and deleting that post preserves other posts' rows.
 - [ ] A replacement write failure preserves the previous rows for that post.
 - [ ] Clearing the index is scoped to the current site and reports actual database failures.
+- [ ] **Caller's open transaction is never committed:** Given post 10 holds set A and post 11 holds set X, and the connection has started a transaction and inserted a row into a scratch table, when `replace_post_fragments(10, B)` runs on that connection, then it returns a `WP_Error` whose message contains no SQL, table name or raw server error and whose data names backend `mysql_scan`. After the caller rolls back, the scratch row is absent and post 10 still holds A. In the same open transaction, `replace_post_fragments(10, [])` and `delete_post(11)` return `true`, and after the rollback posts 10 and 11 are unchanged. With no transaction open, `replace_post_fragments(10, B)` succeeds.
 
 ## Test plan
 
 Test an empty site and an existing table. Insert two posts with multiple fragments, simulate a replacement failure, check distinct counts, delete one post, and clear the index.
+
+The caller-transaction criterion is covered by `tests/integration/ScanCallerTransactionTest.php` on the disposable MySQL 9 server (13309). The scratch table is created before the caller's `START TRANSACTION`, and assertions run after the caller's `ROLLBACK`.
