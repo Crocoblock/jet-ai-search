@@ -5,6 +5,7 @@ use JET_AI_Search\Data;
 use JET_AI_Search\Plugin;
 use JET_AI_Search\Vector_Index\Adapter as Base_Adapter;
 use JET_AI_Search\Vector_Index\Target_Lifecycle;
+use JET_AI_Search\Vector_Index\Transaction;
 
 // If this file is called directly, abort.
 if ( ! defined( 'WPINC' ) ) {

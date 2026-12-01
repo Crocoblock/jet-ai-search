@@ -1,6 +1,8 @@
 <?php
 namespace JET_AI_Search\Vector_Index\Adapters\Mysql_Vector;
 
+use JET_AI_Search\Vector_Index\Transaction;
+
 // If this file is called directly, abort.
 if ( ! defined( 'WPINC' ) ) {
 	die;

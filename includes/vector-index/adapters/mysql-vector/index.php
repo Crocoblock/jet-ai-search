@@ -4,6 +4,7 @@ namespace JET_AI_Search\Vector_Index\Adapters\Mysql_Vector;
 use JET_AI_Search\Settings;
 use JET_AI_Search\Vector_Index\Adapters\Mysql_Scan\Index as Scan_Index;
 use JET_AI_Search\Vector_Index\Index_Interface;
+use JET_AI_Search\Vector_Index\Transaction;
 
 // If this file is called directly, abort.
 if ( ! defined( 'WPINC' ) ) {

@@ -1,5 +1,5 @@
 <?php
-namespace JET_AI_Search\Vector_Index\Adapters\Mysql_Vector;
+namespace JET_AI_Search\Vector_Index;
 
 // If this file is called directly, abort.
 if ( ! defined( 'WPINC' ) ) {
@@ -12,7 +12,8 @@ if ( ! defined( 'WPINC' ) ) {
  * START TRANSACTION implicitly commits an open transaction. MySQL has no `@@in_transaction`, and
  * INNODB_TRX and performance_schema need privileges the WordPress account may lack. A one-shot
  * SET TRANSACTION statement is refused (error 1568) while a transaction is open, commits nothing
- * and needs no privilege, so it is issued right before every START TRANSACTION.
+ * and needs no privilege, so it is issued right before every START TRANSACTION. MariaDB refuses
+ * it the same way. Used by mysql_scan (STORE-002) and mysql_vector (STORE-003).
  */
 class Transaction {
 
