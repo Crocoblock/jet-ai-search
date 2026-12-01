@@ -35,6 +35,30 @@ tests/bin/test-servers.sh stop
 
 The servers ignore any global `my.cnf` (`--no-defaults`).
 
+## SQLite bucket storage verification
+
+The standalone PHP 8 tests use PDO SQLite and scripted WordPress services. They need no MySQL server.
+
+```sh
+vendor/bin/phpunit --no-configuration --bootstrap tests/sqlite-unit/bootstrap.php tests/sqlite-unit
+```
+
+Start the disposable servers for the WordPress integration cases. Use a dedicated database ending in `_tests` and a writable test WordPress checkout. The tests create temporary directories, change fixture modes, and run child PHP processes against the same disposable database. Use a non-root account to exercise permission checks.
+
+```sh
+vendor/bin/phpunit --group sqlite-buckets --exclude-group slow
+vendor/bin/phpunit --group slow --filter SqliteBucketsClearVolumeTest
+```
+
+After installing the disposable test database with PHPUnit, run the HTTP checks with the same database and checkout variables. The harness starts one server at a time on loopback with fresh configuration and a populated public-mode index. Apache defaults to `/usr/sbin/httpd` and `/usr/libexec/apache2` for modules. Override these with `JET_AI_SEARCH_TEST_APACHE_BIN` and `JET_AI_SEARCH_TEST_APACHE_MODULES` as needed. Nginx defaults to `nginx` on PATH and accepts `JET_AI_SEARCH_TEST_NGINX_BIN`. Both servers run as the test user.
+
+```sh
+php tests/bin/sqlite-http.php apache
+php tests/bin/sqlite-http.php nginx
+```
+
+See the [storage acceptance record](STORE-005-acceptance.md) for baseline and final results.
+
 ## MariaDB native vector verification
 
 Install the keg-only `mariadb@11.8` formula or set `MARIADB_VECTOR_BIN` to the path of a MariaDB 11.8 or later `mariadbd` binary. Use unused loopback ports and a temporary server state directory. The MySQL 9 and MariaDB 10.11 processes provide unsupported-probe fixtures. Port `13310` hosts the disposable WordPress install and the native vector integration tests.

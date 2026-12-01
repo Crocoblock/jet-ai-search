@@ -41,23 +41,24 @@ class Registry {
 	private $adapters = [];
 
 	/**
-	 * Strategy constructed for the current request.
+	 * Strategies constructed for each site visited during the current request.
 	 *
-	 * @var Index_Interface|\WP_Error|null
+	 * @var array<int, Index_Interface|\WP_Error>
 	 */
-	private $active_index = null;
+	private $active_indexes = [];
 
 	public function __construct() {
 		$this->register_default_adapters();
 	}
 
 	/**
-	 * Register the built-in stock and native vector index adapters.
+	 * Register the built-in vector index adapters without probing or opening storage.
 	 */
 	private function register_default_adapters() {
 		$this->register( new Adapters\Mysql_Scan\Adapter() );
 		$this->register( new Adapters\Mysql_Vector\Adapter() );
 		$this->register( new Adapters\Mariadb_Vector\Adapter() );
+		$this->register( new Adapters\Sqlite_Buckets\Adapter() );
 	}
 
 	/**
@@ -126,29 +127,31 @@ class Registry {
 	}
 
 	/**
-	 * Resolve the active strategy. One strategy is constructed per request.
+	 * Resolve the active strategy once per site in the current request.
+	 * A switched WordPress blog gets its own strategy and selection.
 	 *
 	 * @return Index_Interface|\WP_Error Identifiable error when the configured backend is unavailable.
 	 */
 	public function resolve() {
 
-		if ( null !== $this->active_index ) {
-			return $this->active_index;
+		$site = get_current_blog_id();
+		if ( isset( $this->active_indexes[ $site ] ) ) {
+			return $this->active_indexes[ $site ];
 		}
 
 		$id      = $this->get_active_id();
 		$adapter = $this->get( $id );
 
 		if ( ! $adapter ) {
-			$this->active_index = new \WP_Error(
+			$this->active_indexes[ $site ] = new \WP_Error(
 				'jet_ai_search_index_unavailable',
 				sprintf( 'Configured vector index backend "%s" is not available.', $id )
 			);
 		} else {
-			$this->active_index = $adapter->create_index();
+			$this->active_indexes[ $site ] = $adapter->create_index();
 		}
 
-		return $this->active_index;
+		return $this->active_indexes[ $site ];
 
 	}
 

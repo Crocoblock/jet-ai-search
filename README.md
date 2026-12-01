@@ -36,6 +36,20 @@ The MariaDB vector backend uses the site's WordPress database. It requires Maria
 
 With this backend selected, AI Search asks the vector index for the nearest fragments of the live generation and returns each matching post once, ranked by its closest fragment. Results are approximate, so a relevant post can occasionally be missing. Every returned post matches the requested post types and is strictly within the strictness threshold. WordPress keeps its keyword results when retrieval fails or returns no posts. [MariaDB retrieval contract](specs/SEARCH-004.md)
 
+### SQLite with PHP vector buckets
+
+Enable PDO SQLite in the PHP runtime serving WordPress. Set `JET_AI_SEARCH_SQLITE_DIR` in `wp-config.php` to an absolute path to an existing private directory on a local disk. Choose a location outside the document root, WordPress, wp-content, and uploads. PHP needs write and traverse permission, and the directory must be allowed by `open_basedir` when it is configured. Give staging copies their own directory.
+
+The value `public` creates a directory under the site's uploads base. Apache and LiteSpeed must honor its `.htaccess`. For Nginx, add the rule below to the server block and replace `/wp-content/uploads` with the URL path of the site's uploads base. Configure equivalent access denial on Caddy, IIS, and other servers that ignore `.htaccess`. These files can contain private post content.
+
+```nginx
+location ^~ /wp-content/uploads/jet-ai-search- { deny all; }
+```
+
+The backend stages an empty generation and preserves earlier files. An adapter switch can copy compatible embeddings into the new generation before activating it. The operation is exposed through the adapter lifecycle. The Settings → AI Search matrix and Enable workflow depend on the admin and switching implementations. When SQLite is active, WordPress uses its keyword results until SQLite semantic retrieval is available. [SQLite storage contract](specs/STORE-005.md) · [Switching contract](specs/STORE-001.md#switching-adapters)
+
+To relocate private storage, stop site writes, copy every `jet-ai-search-*` file including any `-wal` files, then update `JET_AI_SEARCH_SQLITE_DIR`. In public mode, move the protected directory along with uploads. Keep the files and any backups private.
+
 ### Allow to search by custom field values
 
 Next code snippet allow you to add value from meta field to parsed content fragments. Using this you can run AI search by selected custom field values, not only posts content/excerpt.
