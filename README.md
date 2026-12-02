@@ -54,6 +54,8 @@ To relocate private storage, stop site writes, copy every `jet-ai-search-*` file
 
 ### Fragment size and cleanup
 
+Post indexing requires PHP's mbstring and DOM extensions.
+
 Each post is cleaned (scripts, navigation, share and related-posts blocks, shortcodes, URLs and boilerplate lines are removed) and split into fragments of about 1,800 characters, never more than 2,400, each starting with the post title and heading path. A post produces at most 12 content fragments plus one summary built from the title and excerpt. Adjust the limits and noise lists with the `jet-ai-search/parser-config` filter, then fetch the content again. [Parser contract](specs/PARSE-001.md)
 
 ```php

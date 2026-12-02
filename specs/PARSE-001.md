@@ -64,6 +64,8 @@ Invalid numbers fall back to defaults; `min_length` < `target_length` ≤ `max_l
 
 `Post_Parser::get_post_fragments( $ID, $title, $link, $content, $type, $excerpt = '' )` resets the result stack, sets the metadata defaults, runs the pipeline and returns the rows. `$content` is the post content after `the_content`; `$excerpt` is the raw excerpt. `Data::fetch_post()` calls it once per post with both values, then applies the `jet-ai-search/post-fragments` filter unchanged.
 
+Indexing requires PHP's mbstring and DOM extensions. If either is unavailable, manual fetch reports an indexing error and save-time indexing fires `jet-ai-search/index-failed` while WordPress continues saving the post.
+
 ### Stage 1. Clean
 
 1. Load the HTML into `DOMDocument` as UTF-8 (wrapped in a document with a UTF-8 charset declaration; libxml errors suppressed). Shortcode-like text and entities are handled as text, not markup.
@@ -82,7 +84,7 @@ Invalid numbers fall back to defaults; `min_length` < `target_length` ≤ `max_l
 6. Drop paragraph blocks that are:
    - empty after normalization;
    - a boilerplate line: the text, lowercased with surrounding punctuation trimmed, equals a `boilerplate` phrase. Defaults: `read more`, `continue reading`, `click here`, `learn more`, `share`, `share this`, `share this post`, `tweet`, `pin it`, `print`, `table of contents`, `contents`, `advertisement`, `related posts`, `related articles`, `you may also like`, `leave a comment`, `leave a reply`, `subscribe`, `back to top`, `skip to content`;
-   - a label: fewer than two words containing a letter or digit;
+   - a label: no letters or digits, or at most 24 characters with fewer than two words containing letters or digits. Prose in scripts commonly written without spaces, including Chinese and Japanese, is exempt from the two-word check;
    - a repeat: the same lowercased text as an earlier paragraph block of the same post.
    Heading blocks are kept even when short; a heading that becomes empty is dropped.
 
@@ -90,7 +92,7 @@ Invalid numbers fall back to defaults; `min_length` < `target_length` ≤ `max_l
 
 ### Stage 2. Section
 
-1. Keep a heading path. A heading of level L removes path entries of level ≥ L and appends itself. An `h1` or first heading equal to the post title (case-insensitive, after normalization) is not added.
+1. Keep a heading path. A heading of level L removes path entries of level ≥ L and appends itself. An `h1` or first heading equal to the post title (case-insensitive, after normalization) is not added, but still ends the section and removes path entries of level ≥ L.
 2. A section is the run of paragraph blocks between two headings; its path is the path at that point. A heading without paragraphs before the next heading only changes the path. Paragraphs before the first heading form a section with an empty path.
 3. The prefix of a section is `Title › H2 › H3. ` — the title and path entries joined with ` › `, then `. `. With an empty title the path alone is used; with neither, no prefix. When the prefix exceeds `max_prefix_length`, middle path entries are dropped (title, `…`, last heading) and, if still too long, the prefix is cut at a word boundary.
 
@@ -100,7 +102,7 @@ For each section, with prefix length P and body (paragraphs joined with `\n`) le
 
 1. Budgets: `max_body = max_length − P`, `target_body = target_length − P`.
 2. Piece count: `n = max( 1, ceil( B / max_body ), round( B / target_body ) )`. A section whose whole fragment fits in `max_length` and rounds to one piece stays whole.
-3. Units: paragraphs. A paragraph longer than `max_body` is split into sentences (end at `.`, `!`, `?`, `…` and their CJK equivalents, followed by whitespace or end of text). A sentence longer than `max_body` is split at the last whitespace before the limit, and text without whitespace at exactly `max_body` characters.
+3. Units: paragraphs. A paragraph longer than `max_body` is split into sentences (end at `.`, `!`, `?` or `…` followed by whitespace, or at CJK sentence punctuation). A sentence longer than `max_body` is cut at a word boundary near the piece goal, or at the character boundary at the goal when there is no whitespace before it.
 4. Packing: with goal `g = B / n`, add units in order to the current piece; close the piece before a unit when adding it would exceed `max_body`, or when the piece's length is closer to `g` without the unit than with it. The last piece takes the remaining units. Pieces may be slightly more or fewer than `n`; every piece is ≤ `max_body`.
 5. Each piece becomes `prefix + piece` (trimmed).
 
@@ -121,12 +123,12 @@ If more than `max_fragments` content fragments remain, the first `max_fragments`
 ### Summary fragment
 
 - With a nonempty excerpt after cleaning: `prepare_heading( title ) + excerpt`, cut at a sentence (then word) boundary to `max_length`.
-- Without one: when the post has at least two content fragments, `prepare_heading( title ) + opening text`, where opening text is the first paragraph blocks of the content up to `summary_length`, cut at a sentence (then word) boundary. With fewer than two content fragments no summary is added (it would repeat the only fragment).
+- Without one: when the post has at least two content fragments, `prepare_heading( title ) + opening text`, where opening text is the first paragraph blocks of the content up to `summary_length`, cut at a sentence (then word) boundary. The combined summary is bounded by `max_length`. With fewer than two content fragments no summary is added (it would repeat the only fragment).
 - A summary identical to a content fragment is not added.
 
 ### Fallback
 
-When the post yields no content fragment and no summary, but the title or cleaned content is nonempty, one fragment `prepare_heading( title ) + content` is produced, cut to `max_length`. A title alone is a valid fragment. A post with neither yields no rows and is removed from the index (INDEX-001).
+When the post yields no content fragment and no summary, but the title or cleaned content is nonempty, one fragment `prepare_heading( title ) + content` is produced, cut to `max_length`. The fallback retains short labels and still excludes boilerplate and repeats. A title alone is a valid fragment. A post with neither yields no rows and is removed from the index (INDEX-001).
 
 ### Results stack
 
@@ -136,11 +138,11 @@ When the post yields no content fragment and no summary, but the title or cleane
 
 - `jet-ai-search/post-fragments` (`$fragments, $post, $parser`) is unchanged and runs after the parser. Fragments added there are not counted against `max_fragments` and are not resized.
 - `jet-ai-search/parser-config` (`$config, $post_id, $type`) returns the configuration array above. It is read once per `get_post_fragments()` call.
-- `prepare_fragment()` and `prepare_heading()` stay public so filter callbacks clean their own text the same way (README example).
+- `prepare_fragment()` and `prepare_heading()` stay public so filter callbacks clean their own text the same way (README example). `prepare_fragment()` uses the resolved configuration for the post when called through its fragment filter.
 
 ## Performance considerations
 
-- Parsing is in memory, linear in the content size, one DOM per post.
+- Parsing is in memory and linear in the content size. The body and any excerpt each get one DOM, and the fallback reuses the cleaned body blocks.
 - Expected index size: a typical 4,000–8,000-character post produces 2–5 content fragments plus at most one summary. The cap bounds a post at 13 rows; at D = 512 that is about 26 KB of float32 vectors per post.
 - Brute-force backends (`mysql_scan`, PHP ranking paths) scale with row count, so the cap is the main lever on worst-case search time. Text beyond roughly 12 × 2,400 characters is not indexed.
 

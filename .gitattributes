@@ -1,3 +1,6 @@
-tests/       export-ignore
-specs/       export-ignore
-assets/src   export-ignore
+tests/           export-ignore
+specs/           export-ignore
+assets/src       export-ignore
+AGENTS.md        export-ignore
+composer.json    export-ignore
+phpunit.xml.dist export-ignore

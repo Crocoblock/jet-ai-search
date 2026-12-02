@@ -199,8 +199,8 @@ class Post_Parser {
 		}
 
 		$this->set_stack_defaults();
-		// Keep the post config for prepare_fragment() calls in the fragment filter.
 
+		// Keep the post config for prepare_fragment() calls in the fragment filter.
 		return $this->result;
 	}
 
@@ -300,7 +300,7 @@ class Post_Parser {
 			}
 
 			$lower = mb_strtolower( $block['text'], 'UTF-8' );
-			$bare  = preg_replace( '/^[\p{P}\s|>]+|[\p{P}\s|>]+$/u', '', $lower );
+			$bare  = preg_replace( '/^[\p{P}\s|>]+|(?<![\p{P}\s|>])[\p{P}\s|>]+$/u', '', $lower );
 
 			if ( in_array( $bare, $config['boilerplate'], true ) ) {
 				continue;
@@ -545,10 +545,11 @@ class Post_Parser {
 	 */
 	private function build_sections( array $blocks, $title_text ) {
 
-		$path     = [];
-		$sections = [];
-		$current  = null;
-		$title_lc = mb_strtolower( $title_text );
+		$path          = [];
+		$sections      = [];
+		$current       = null;
+		$first_heading = true;
+		$title_lc      = mb_strtolower( $title_text, 'UTF-8' );
 
 		foreach ( $blocks as $block ) {
 
@@ -556,7 +557,7 @@ class Post_Parser {
 
 				$text = rtrim( $block['text'], ' .:' );
 
-				if ( '' === $text || ( '' !== $title_lc && mb_strtolower( $text ) === $title_lc ) ) {
+				if ( '' === $text ) {
 					continue;
 				}
 
@@ -564,8 +565,13 @@ class Post_Parser {
 					array_pop( $path );
 				}
 
-				$path[]  = [ 'level' => $block['level'], 'text' => $text ];
-				$current = null;
+				$omit = ( $first_heading || 1 === $block['level'] ) && mb_strtolower( $text, 'UTF-8' ) === $title_lc;
+				if ( ! $omit ) {
+					$path[] = [ 'level' => $block['level'], 'text' => $text ];
+				}
+
+				$first_heading = false;
+				$current       = null;
 				continue;
 			}
 
@@ -594,15 +600,19 @@ class Post_Parser {
 			return '';
 		}
 
-		$limit  = $this->config['max_prefix_length'];
+		$limit = $this->config['max_prefix_length'];
+		if ( $limit < 3 ) {
+			return 2 === $limit ? mb_substr( $parts[0], 0, 1, 'UTF-8' ) . ' ' : '';
+		}
+
 		$prefix = $this->terminate( implode( self::PATH_SEPARATOR, $parts ) );
 
-		if ( mb_strlen( $prefix ) > $limit && count( $parts ) > 2 ) {
+		if ( mb_strlen( $prefix, 'UTF-8' ) > $limit && count( $parts ) > 2 ) {
 			$prefix = $this->terminate( implode( self::PATH_SEPARATOR, [ $parts[0], '…', end( $parts ) ] ) );
 		}
 
-		if ( mb_strlen( $prefix ) > $limit ) {
-			$prefix = $this->cut_at_word( rtrim( $prefix ), max( 1, $limit - 2 ) ) . '. ';
+		if ( mb_strlen( $prefix, 'UTF-8' ) > $limit ) {
+			$prefix = $this->cut_at_word( rtrim( $prefix ), $limit - 2 ) . '. ';
 		}
 
 		return $prefix;
@@ -620,11 +630,11 @@ class Post_Parser {
 	private function size_section( $prefix, array $paragraphs ) {
 
 		$config      = $this->config;
-		$prefix_len  = mb_strlen( $prefix );
+		$prefix_len  = mb_strlen( $prefix, 'UTF-8' );
 		$max_body    = max( 1, $config['max_length'] - $prefix_len );
 		$target_body = max( 1, $config['target_length'] - $prefix_len );
 		$body        = implode( "\n", $paragraphs );
-		$body_len    = mb_strlen( $body );
+		$body_len    = mb_strlen( $body, 'UTF-8' );
 
 		if ( 0 === $body_len ) {
 			return [];
@@ -636,43 +646,31 @@ class Post_Parser {
 			return [ $body ];
 		}
 
-		// Units: [ text, separator before it ].
-		$units = [];
+		$goal         = $body_len / $count;
+		$split_goal   = min( $max_body, (int) ceil( $goal ) );
+		$pieces       = [];
+		$current      = '';
+		$current_len = 0;
 
 		foreach ( $paragraphs as $paragraph ) {
-			$separator = "\n";
-			foreach ( $this->split_long( $paragraph, $max_body ) as $piece ) {
-				$units[]   = [ $piece, $separator ];
-				$separator = ' ';
+			foreach ( $this->split_long( $paragraph, $max_body, $split_goal ) as list( $text, $separator, $length ) ) {
+				$with     = $current_len + strlen( $separator ) + $length;
+				$overflow = $with > $max_body;
+				$closer   = count( $pieces ) < $count - 1 && abs( $current_len - $goal ) <= abs( $with - $goal );
+
+				if ( $current_len && ( $overflow || $closer ) ) {
+					$pieces[]     = $current;
+					$current_len = 0;
+				}
+
+				if ( $current_len ) {
+					$current    .= $separator . $text;
+					$current_len = $with;
+				} else {
+					$current     = $text;
+					$current_len = $length;
+				}
 			}
-		}
-
-		$goal    = $body_len / $count;
-		$pieces  = [];
-		$current = '';
-
-		foreach ( $units as $unit ) {
-
-			list( $text, $separator ) = $unit;
-
-			if ( '' === $current ) {
-				$current = $text;
-				continue;
-			}
-
-			$length = mb_strlen( $current );
-			$with   = $length + 1 + mb_strlen( $text );
-
-			$overflow = $with > $max_body;
-			$closer   = count( $pieces ) < $count - 1 && abs( $length - $goal ) <= abs( $with - $goal );
-
-			if ( $overflow || $closer ) {
-				$pieces[] = $current;
-				$current  = $text;
-				continue;
-			}
-
-			$current .= $separator . $text;
 		}
 
 		if ( '' !== $current ) {
@@ -683,43 +681,52 @@ class Post_Parser {
 	}
 
 	/**
-	 * Split a paragraph longer than $limit into sentences, then words, then characters.
+	 * Split oversized paragraphs into sentences, then at a word or character boundary near the goal.
 	 *
-	 * @return string[]
+	 * @return \Generator Units with their preceding separator and character length.
 	 */
-	private function split_long( $text, $limit ) {
+	private function split_long( $text, $limit, $goal ) {
 
-		if ( mb_strlen( $text ) <= $limit ) {
-			return [ $text ];
+		$length = mb_strlen( $text, 'UTF-8' );
+		if ( $length <= $limit ) {
+			yield [ $text, "\n", $length ];
+			return;
 		}
 
-		$sentences = preg_split( '/(?<=[.!?…])\s+|(?<=[。！？])/u', $text, -1, PREG_SPLIT_NO_EMPTY );
-		$result    = [];
+		$sentences = preg_split( '/(?<=[.!?…]) +|(?<=[。！？]) */u', $text, -1, PREG_SPLIT_NO_EMPTY | PREG_SPLIT_OFFSET_CAPTURE );
+		$end       = null;
 
-		foreach ( $sentences ? $sentences : [ $text ] as $sentence ) {
+		foreach ( $sentences ?: [ [ $text, 0 ] ] as list( $sentence, $start ) ) {
+			$separator = null === $end ? "\n" : ( $start > $end ? ' ' : '' );
+			$end       = $start + strlen( $sentence );
+			$remaining = mb_strlen( $sentence, 'UTF-8' );
+			$offset    = 0;
 
-			$sentence = trim( $sentence );
+			while ( $remaining > $limit ) {
+				// A UTF-8 character needs at most four bytes. Keep each scan within this window.
+				$window = substr( $sentence, $offset, 4 * $goal );
+				$piece  = mb_substr( $window, 0, $goal, 'UTF-8' );
+				$next   = $offset + strlen( $piece );
+				$length = $goal;
 
-			while ( mb_strlen( $sentence ) > $limit ) {
-
-				$cut   = mb_substr( $sentence, 0, $limit );
-				$space = mb_strrpos( $cut, ' ' );
-
-				if ( false !== $space && $space > 0 ) {
-					$result[] = mb_substr( $sentence, 0, $space );
-					$sentence = ltrim( mb_substr( $sentence, $space + 1 ) );
-				} else {
-					$result[] = $cut;
-					$sentence = mb_substr( $sentence, $limit );
+				if ( ' ' !== $sentence[ $next ] ) {
+					$space = strrpos( $piece, ' ' );
+					if ( false !== $space ) {
+						$piece  = substr( $piece, 0, $space );
+						$length = mb_strlen( $piece, 'UTF-8' );
+						$next   = $offset + $space;
+					}
 				}
+
+				yield [ $piece, $separator, $length ];
+
+				$separator = ' ' === $sentence[ $next ] ? ' ' : '';
+				$offset    = $next + strlen( $separator );
+				$remaining -= $length + strlen( $separator );
 			}
 
-			if ( '' !== $sentence ) {
-				$result[] = $sentence;
-			}
+			yield [ substr( $sentence, $offset ), $separator, $remaining ];
 		}
-
-		return $result;
 	}
 
 	/**
@@ -777,7 +784,7 @@ class Post_Parser {
 
 		while ( $i < count( $fragments ) ) {
 
-			if ( count( $fragments ) < 2 || mb_strlen( $fragments[ $i ]['text'] ) >= $config['min_length'] ) {
+			if ( count( $fragments ) < 2 || mb_strlen( $fragments[ $i ]['text'], 'UTF-8' ) >= $config['min_length'] ) {
 				$i++;
 				continue;
 			}
@@ -786,7 +793,7 @@ class Post_Parser {
 
 			foreach ( [ $i - 1, $i + 1 ] as $j ) {
 				if ( isset( $fragments[ $j ] ) ) {
-					$candidates[ $j ] = mb_strlen( $fragments[ $j ]['text'] );
+					$candidates[ $j ] = mb_strlen( $fragments[ $j ]['text'], 'UTF-8' );
 				}
 			}
 
@@ -801,7 +808,7 @@ class Post_Parser {
 
 				$candidate = $this->render( $title_text, $parts );
 
-				if ( mb_strlen( $candidate['text'] ) > $config['max_length'] ) {
+				if ( mb_strlen( $candidate['text'], 'UTF-8' ) > $config['max_length'] ) {
 					continue;
 				}
 
@@ -829,9 +836,8 @@ class Post_Parser {
 		$config  = $this->config;
 		$heading = $this->prepare_heading( $title );
 
-		$excerpt_text = implode( ' ', array_map( function ( $block ) {
-			return $block['text'];
-		}, $this->extract_blocks( $excerpt ) ) );
+		$excerpt_blocks = $this->remove_labels( $this->extract_blocks( $excerpt ) );
+		$excerpt_text   = implode( ' ', array_column( $excerpt_blocks, 'text' ) );
 
 		if ( '' !== $excerpt_text ) {
 			return trim( $this->truncate( $heading . $excerpt_text, $config['max_length'] ) );
@@ -841,6 +847,7 @@ class Post_Parser {
 			return '';
 		}
 
+		$limit   = min( $config['summary_length'], $config['max_length'] - mb_strlen( $heading, 'UTF-8' ) );
 		$opening = '';
 
 		foreach ( $blocks as $block ) {
@@ -848,7 +855,7 @@ class Post_Parser {
 				continue;
 			}
 			$opening = '' === $opening ? $block['text'] : $opening . ' ' . $block['text'];
-			if ( mb_strlen( $opening ) >= $config['summary_length'] ) {
+			if ( mb_strlen( $opening, 'UTF-8' ) >= $limit ) {
 				break;
 			}
 		}
@@ -857,7 +864,11 @@ class Post_Parser {
 			return '';
 		}
 
-		return trim( $heading . $this->truncate( $opening, $config['summary_length'] ) );
+		if ( $limit < 1 ) {
+			return trim( $this->truncate( $heading, $config['max_length'] ) );
+		}
+
+		return trim( $heading . $this->truncate( $opening, $limit ) );
 	}
 
 	/**
@@ -865,17 +876,17 @@ class Post_Parser {
 	 */
 	private function truncate( $text, $limit ) {
 
-		if ( mb_strlen( $text ) <= $limit ) {
+		if ( mb_strlen( $text, 'UTF-8' ) <= $limit ) {
 			return $text;
 		}
 
-		$cut = mb_substr( $text, 0, $limit );
+		$cut = mb_substr( $text, 0, $limit, 'UTF-8' );
 
 		if ( preg_match_all( '/[.!?…。！？](?=\s|$)/u', $cut, $matches, PREG_OFFSET_CAPTURE ) ) {
 			$last     = end( $matches[0] );
-			$position = mb_strlen( substr( $cut, 0, $last[1] ) ) + 1;
+			$position = mb_strlen( substr( $cut, 0, $last[1] ), 'UTF-8' ) + 1;
 			if ( $position >= $limit / 2 ) {
-				return mb_substr( $cut, 0, $position );
+				return mb_substr( $cut, 0, $position, 'UTF-8' );
 			}
 		}
 
@@ -884,13 +895,13 @@ class Post_Parser {
 
 	private function cut_at_word( $text, $limit ) {
 
-		if ( mb_strlen( $text ) <= $limit ) {
+		if ( mb_strlen( $text, 'UTF-8' ) <= $limit ) {
 			return $text;
 		}
 
-		$cut   = mb_substr( $text, 0, $limit );
-		$space = mb_strrpos( $cut, ' ' );
+		$cut   = mb_substr( $text, 0, $limit, 'UTF-8' );
+		$space = mb_strrpos( $cut, ' ', 0, 'UTF-8' );
 
-		return ( false !== $space && $space > 0 ) ? rtrim( mb_substr( $cut, 0, $space ) ) : $cut;
+		return ( false !== $space && $space > 0 ) ? rtrim( mb_substr( $cut, 0, $space, 'UTF-8' ) ) : $cut;
 	}
 }

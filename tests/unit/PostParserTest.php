@@ -1,6 +1,7 @@
 <?php
 namespace JET_AI_Search\Tests\Unit;
 
+use JET_AI_Search\Data;
 use JET_AI_Search\Post_Parser;
 use Yoast\PHPUnitPolyfills\TestCases\TestCase;
 
@@ -202,5 +203,126 @@ class PostParserTest extends TestCase {
 		$parser = new Post_Parser();
 		$this->assertSame( 'Tom & Jerry. ', $parser->prepare_heading( 'Tom &amp; Jerry.' ) );
 		$this->assertSame( "First line here\nSecond line here", $parser->prepare_fragment( '<p>First line here</p><p>Second line here</p>' ) );
+	}
+
+	public function test_paragraphs_without_word_spacing_are_kept() {
+		$paragraphs = '<p>設定が完了しました。</p><p>此功能支持全文检索。</p><p>Details</p><p>Some text with spaces.</p>';
+		$this->assertSame(
+			[ "T. 設定が完了しました。\n此功能支持全文检索。\nSome text with spaces." ],
+			$this->parse( $paragraphs )
+		);
+	}
+
+	public function test_long_unbroken_paragraph_is_split_on_utf8_character_boundaries() {
+		$body      = str_repeat( '汉𠀋字', 1250 ) . '終';
+		$fragments = $this->parse( '<p>' . $body . '</p><p>Another paragraph.</p>' );
+		$this->assertCount( 3, $fragments );
+		$this->assertSame(
+			$body . "\nAnother paragraph.",
+			substr( $fragments[1], strlen( 'T. ' ) ) . substr( $fragments[2], strlen( 'T. ' ) )
+		);
+	}
+
+	public function test_opening_summary_respects_maximum_including_title() {
+		$this->config_filter = function ( $config ) {
+			$config['max_length'] = 500;
+			return $config;
+		};
+		add_filter( 'jet-ai-search/parser-config', $this->config_filter );
+
+		$html = self::paragraphs( 3000 );
+		foreach ( [ 'T', str_repeat( 'Ж', 551 ) ] as $title ) {
+			$fragments = $this->parse( $html, $title );
+			$this->assertGreaterThan( 2, count( $fragments ) );
+			foreach ( $fragments as $fragment ) {
+				$this->assertLessThanOrEqual( 500, mb_strlen( $fragment, 'UTF-8' ) );
+			}
+			$this->assertStringStartsWith( 'T' === $title ? 'T. Wword0' : str_repeat( 'Ж', 500 ), $fragments[0] );
+		}
+	}
+
+	public function test_fallback_excludes_boilerplate_and_keeps_short_labels() {
+		$this->assertSame( [ 'T' ], $this->parse( '<p>«Read more!»</p>' ) );
+		$this->assertSame( [ 'T. Details' ], $this->parse( '<p>Read more</p><p>Details</p>' ) );
+		$this->assertSame( [], $this->parse( '<p>Continue reading</p>', '' ) );
+	}
+
+	public function test_oversized_paragraph_without_sentence_breaks_is_balanced() {
+		$body      = trim( str_repeat( 'word ', 600 ) );
+		$fragments = $this->parse( '<p>' . $body . '</p>' );
+		$this->assertCount( 3, $fragments );
+		foreach ( array_slice( $fragments, 1 ) as $fragment ) {
+			$this->assertGreaterThanOrEqual( 1200, mb_strlen( $fragment, 'UTF-8' ) );
+			$this->assertLessThanOrEqual( 1800, mb_strlen( $fragment, 'UTF-8' ) );
+		}
+		$this->assertSame( $body, substr( $fragments[1], 3 ) . ' ' . substr( $fragments[2], 3 ) );
+	}
+
+	public function test_title_matching_headings_end_sections() {
+		$body = '<h2>INSTALLATION:</h2>' . self::paragraphs( 600, 300, 'opening' )
+			. '<h2>Requirements</h2>' . self::paragraphs( 600, 300, 'requirements' )
+			. '<h2>Installation</h2>' . self::paragraphs( 600, 300, 'installation' )
+			. '<h1>Installation</h1>' . self::paragraphs( 600, 300, 'restart' )
+			. '<h3>Next steps</h3>' . self::paragraphs( 600, 300, 'next' );
+
+		$fragments = $this->parse( $body, 'Installation', 'An explicit excerpt.' );
+		$this->assertCount( 6, $fragments );
+		$this->assertStringStartsWith( 'Installation. Openingword0', $fragments[1] );
+		$this->assertStringStartsWith( 'Installation › Requirements. Requirementsword0', $fragments[2] );
+		$this->assertStringStartsWith( 'Installation › Installation. Installationword0', $fragments[3] );
+		$this->assertStringStartsWith( 'Installation. Restartword0', $fragments[4] );
+		$this->assertStringStartsWith( 'Installation › Next steps. Nextword0', $fragments[5] );
+	}
+
+	public function test_character_operations_ignore_php_internal_encoding() {
+		$encoding = mb_internal_encoding();
+		mb_internal_encoding( 'ISO-8859-1' );
+		try {
+			$title     = str_repeat( 'Ж', 500 );
+			$fragments = $this->parse( '<p>Текст для перевірки кодування.</p>', $title );
+			$this->assertSame( [ str_repeat( 'Ж', 298 ) . '. Текст для перевірки кодування.' ], $fragments );
+			$this->assertNotFalse( json_encode( $fragments ) );
+		} finally {
+			mb_internal_encoding( $encoding );
+		}
+	}
+
+	public function test_fragment_callbacks_reuse_the_current_posts_parser_config() {
+		$previous_post = $GLOBALS['post'] ?? null;
+		$config_calls  = [];
+
+		$this->config_filter = function ( $config, $id, $type ) use ( &$config_calls ) {
+			$config_calls[] = [ $id, $type ];
+			if ( 'product' === $type ) {
+				$config['remove_tags'][] = 'mark';
+			}
+			return $config;
+		};
+		add_filter( 'jet-ai-search/parser-config', $this->config_filter, 10, 3 );
+
+		$append_field = function ( $fragments, $post, $parser ) {
+			$fragments[] = [
+				'fragment' => $parser->prepare_fragment( '<p><mark>Remove this text.</mark> Keep custom field text.</p>' ),
+			];
+			return $fragments;
+		};
+		add_filter( 'jet-ai-search/post-fragments', $append_field, 10, 3 );
+
+		try {
+			$rows = ( new Data() )->fetch_post( new \WP_Post( (object) [
+				'ID'           => 7,
+				'post_type'    => 'product',
+				'post_title'   => 'T',
+				'post_content' => '<p><mark>Remove this text.</mark> Keep body text.</p>',
+				'post_excerpt' => '',
+				'guid'         => 'http://example.test/?p=7',
+			] ) );
+		} finally {
+			remove_filter( 'jet-ai-search/post-fragments', $append_field );
+			$GLOBALS['post'] = $previous_post;
+		}
+
+		$this->assertSame( [ [ 7, 'product' ] ], $config_calls );
+		$this->assertSame( [ 'T. Keep body text.', 'Keep custom field text.' ], array_column( $rows, 'fragment' ) );
 	}
 }

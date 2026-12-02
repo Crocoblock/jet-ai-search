@@ -591,7 +591,7 @@ class Data {
 	 * @param  \WP_Post[] $posts
 	 * @param  Vector_Index\Index_Interface|null $index Index to write to. Defaults to the active index.
 	 * @param  int|null  $dimension D of that index; null uses the setting (see write_embeddings()).
-	 * @throws \Exception On embedding or index failure.
+	 * @throws \Exception On parsing, embedding or index failure.
 	 */
 	public function index_posts( $posts = [], $index = null, $dimension = null ) {
 
