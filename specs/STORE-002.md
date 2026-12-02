@@ -2,20 +2,24 @@
 id: STORE-002
 type: storage
 relationships: ["STORE-001", "INDEX-001", "SEARCH-002", "API-002"]
-implements_with: {"files": ["includes/vector-index/adapters/mysql-scan/db.php", "includes/vector-index/adapters/mysql-scan/index.php", "includes/vector-index/transaction.php"]}
-acceptance_criteria: ["Existing stock MySQL rows remain usable.", "Two fragments for one post may coexist.", "An unsuccessful replacement preserves the previous rows.", "A caller's open transaction is never committed."]
+implements_with: {"files": ["includes/vector-index/adapters/mysql-scan/db.php", "includes/vector-index/adapters/mysql-scan/index.php", "includes/vector-index/vector-codec.php", "includes/vector-index/transaction.php"]}
+acceptance_criteria: ["Embeddings round-trip as float32 BLOBs.", "Two fragments for one post may coexist.", "An unsuccessful replacement preserves the previous rows.", "A caller's open transaction is never committed."]
 ---
 
 # STORE-002. Stock MySQL and PHP scan storage
 
 ## Status
 
-- Last updated: 2026-12-01
+- Last updated: 2026-12-02
 - Related [STORE-001 · Vector index contract and backend registry](STORE-001.md), [SEARCH-002 · Stock MySQL search](SEARCH-002.md), [API-002 · Configurable embedding dimension](API-002.md)
 
 ## Data model
 
-The `mysql_scan` backend uses `{wpdb prefix}jet_ai_embeddings_index` with the current site's charset and collation. The existing schema has an auto-increment `BIGINT(20)` primary key `ID`, a `BIGINT(20)` `post_id`, text columns `post_title`, `post_url`, and `source` (post type), and `LONGTEXT` columns `fragment` and `embedding`. Embeddings are JSON numeric arrays. Multiple rows may share a post ID. Existing rows remain readable through this backend.
+The `mysql_scan` backend uses `{wpdb prefix}jet_ai_embeddings_index` with the current site's charset and collation. The schema has an auto-increment `BIGINT(20)` primary key `ID`, a `BIGINT(20)` `post_id`, text columns `post_title`, `post_url`, and `source` (post type), a `LONGTEXT` column `fragment`, and a `MEDIUMBLOB NOT NULL` column `embedding`. Multiple rows may share a post ID.
+
+Each embedding is stored as D little-endian float32 values, `pack('g*', ...)`, exactly 4 × D bytes: the encoding `sqlite_buckets` uses ([STORE-005](STORE-005.md)), through the shared `Vector_Index\Vector_Codec`. A row's D is its byte length divided by 4. Writes accept only D integers or floats that are finite and within the finite float32 range; a vector is stored rounded to float32, so reads return float32-rounded values. The BLOB is bound as a `%s` value in prepared SQL, which escapes every byte, including NUL, quote and backslash.
+
+The plugin has not been released, so JSON embeddings are not supported and there is no migration. A development table created by an earlier build (`embedding LONGTEXT`) is reported as incompatible by the probe; drop the table and delete the `jet_ai_search_mysql_scan_dimension` option, then fetch content again. The table is provisioned again on the first write.
 
 ## Server-side contract
 
@@ -34,7 +38,9 @@ The strategy uses WordPress's database connection. The existing database helper 
 
 Use read-only connection, schema and privilege checks for the site-prefixed table. On a fresh site, a missing table is supported when the connection can provision it and perform the required index operations. Provision on the first write. An unusable connection, incompatible schema or insufficient privileges returns unsupported with an actionable reason. A failed read or count returns an error. Probe execution never creates or truncates a table.
 
-For a switch, page through distinct post IDs in ascending order and read all rows for each selected post. Decode existing JSON vectors and preserve the fragment metadata. A malformed vector or failed query fails the batch so that a partial export cannot activate.
+For a switch, page through distinct post IDs in ascending order and read all rows for each selected post. Decode each BLOB to D finite floats and preserve the fragment metadata. The exported vectors are the stored float32-rounded values, which every target accepts unchanged (the native backends store float32 as well). A BLOB that is not 4 × D bytes, holds a non-finite value, or a failed query fails the batch so that a partial export cannot activate.
+
+The probe also reads the `embedding` column's type: a table whose `embedding` column is not a BLOB type is unsupported, with a reason telling the administrator to drop the table and fetch content again.
 
 ## Current implementation and known gaps
 
@@ -44,7 +50,9 @@ The legacy `ai_embeddings_install_table` GET trigger registers an `init` callbac
 
 ## Acceptance criteria
 
-- [ ] Existing JSON embeddings can be read without re-embedding.
+- [ ] A replacement stores each vector as exactly 4 × D bytes of little-endian float32; `read_post_batch()` returns the float32-rounded values, and search ranks them. Vectors whose bytes include 0x00, 0x27 (quote) and 0x5C (backslash) round-trip unchanged.
+- [ ] A vector with a non-finite or out-of-float32-range number, or of another length than the recorded D, is rejected before any SQL write. A stored BLOB of the wrong length or with a NaN or infinity makes `read_post_batch()` and `search()` return `WP_Error` naming the post, with no partial result.
+- [ ] A table whose `embedding` column is text is reported unsupported by the probe, with the reason to drop and rebuild it.
 - [ ] Probing a fresh site with adequate privileges leaves the table absent and reports support. Missing privileges give a reason. A failed count is distinguishable from zero.
 - [ ] Two fragments for one post can coexist, and deleting that post preserves other posts' rows.
 - [ ] A replacement write failure preserves the previous rows for that post.
@@ -53,6 +61,6 @@ The legacy `ai_embeddings_install_table` GET trigger registers an `init` callbac
 
 ## Test plan
 
-Test an empty site and an existing table. Insert two posts with multiple fragments, simulate a replacement failure, check distinct counts, delete one post, and clear the index.
+Test an empty site and an existing table. Round-trip vectors containing NUL, quote and backslash bytes, and corrupt stored BLOBs directly in SQL. Insert two posts with multiple fragments, simulate a replacement failure, check distinct counts, delete one post, and clear the index.
 
 The caller-transaction criterion is covered by `tests/integration/ScanCallerTransactionTest.php` on the disposable MySQL 9 server (13309). The scratch table is created before the caller's `START TRANSACTION`, and assertions run after the caller's `ROLLBACK`.

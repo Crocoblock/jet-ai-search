@@ -71,8 +71,8 @@ class ScanCallerTransactionTest extends Mysql_Test_Case {
 	}
 
 	/**
-	 * Assert that post $post_id holds exactly $set. mysql_scan keeps full-precision JSON
-	 * embeddings, so they compare exactly rather than as float32.
+	 * Assert that post $post_id holds exactly $set. mysql_scan stores float32 BLOBs (STORE-002),
+	 * so embeddings compare exactly after float32 rounding.
 	 *
 	 * @param int   $post_id
 	 * @param array $set
@@ -86,7 +86,7 @@ class ScanCallerTransactionTest extends Mysql_Test_Case {
 		foreach ( array_values( $set ) as $i => $expected ) {
 			$this->assertSame( $expected['fragment'], $fragments[ $i ]['fragment'] );
 			$this->assertSame( $expected['source'], $fragments[ $i ]['source'] );
-			$this->assertSame( array_map( 'floatval', $expected['embedding'] ), $fragments[ $i ]['embedding'], "Post $post_id fragment $i embedding" );
+			$this->assertSame( Vectors::f32_all( $expected['embedding'] ), $fragments[ $i ]['embedding'], "Post $post_id fragment $i embedding" );
 		}
 	}
 

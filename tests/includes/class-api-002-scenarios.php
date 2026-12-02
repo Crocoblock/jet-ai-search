@@ -1257,7 +1257,7 @@ class Api_002_Scenarios {
 
 		global $wpdb;
 		$table = $wpdb->prefix . 'jet_ai_embeddings_index';
-		$wpdb->query( $wpdb->prepare( "UPDATE `$table` SET embedding = %s WHERE post_id = %d", wp_json_encode( array_fill( 0, 511, 0.01 ) ), $posts['banana'] ) );
+		$wpdb->query( $wpdb->prepare( "UPDATE `$table` SET embedding = %s WHERE post_id = %d", pack( 'g*', ...array_fill( 0, 511, 0.01 ) ), $posts['banana'] ) );
 		$response = $this->dispatch( 'vector_index.dispatch_enable', [ 'id' => $target ] );
 		if ( ! empty( $response['success'] ) ) {
 			$response = $this->steps();
@@ -1268,7 +1268,7 @@ class Api_002_Scenarios {
 
 		// The lowest-ID post is read by Enable's one-post preflight: still the copy error, no recovery offer.
 		A::assertNotEmpty( $this->fetch( 'post' )['success'] );
-		$wpdb->query( $wpdb->prepare( "UPDATE `$table` SET embedding = %s WHERE post_id = %d", wp_json_encode( array_fill( 0, 511, 0.01 ) ), $posts['apple'] ) );
+		$wpdb->query( $wpdb->prepare( "UPDATE `$table` SET embedding = %s WHERE post_id = %d", pack( 'g*', ...array_fill( 0, 511, 0.01 ) ), $posts['apple'] ) );
 		$response = $this->dispatch( 'vector_index.dispatch_enable', [ 'id' => $target ] );
 		A::assertFalse( $response['success'] ?? null );
 		A::assertArrayNotHasKey( 'requires_recovery', $response['data'] ?? [] );

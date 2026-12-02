@@ -41,7 +41,7 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 	}
 
 	public function get_description() {
-		return __( 'Stores embeddings as JSON in a WordPress database table and compares them in PHP. Works on any WordPress site; lookups get slower as the index grows.', 'jet-ai-search' );
+		return __( 'Stores embeddings as compact binary vectors in a WordPress database table and compares them in PHP. Works on any WordPress site; lookups get slower as the index grows.', 'jet-ai-search' );
 	}
 
 	public function get_setup_instructions() {
@@ -103,6 +103,15 @@ class Adapter extends Base_Adapter implements Target_Lifecycle {
 						__( 'The index table has an incompatible schema. Missing columns: %s.', 'jet-ai-search' ),
 						implode( ', ', $missing )
 					),
+				];
+			}
+
+			$schema = $db->check_embedding_column();
+
+			if ( is_wp_error( $schema ) ) {
+				return [
+					'supported' => false,
+					'reason'    => $schema->get_error_message(),
 				];
 			}
 

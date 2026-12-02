@@ -41,7 +41,7 @@ class DB {
 	}
 
 	/**
-	 * Columns schema. Unchanged so existing rows stay readable.
+	 * Column definitions for a new index table.
 	 *
 	 * @return array
 	 */
@@ -52,7 +52,7 @@ class DB {
 			'post_title' => 'TEXT',
 			'post_url'   => 'TEXT',
 			'fragment'   => 'LONGTEXT',
-			'embedding'  => 'LONGTEXT',
+			'embedding'  => 'MEDIUMBLOB NOT NULL',
 			'source'     => 'TEXT',
 		];
 	}
@@ -64,6 +64,48 @@ class DB {
 	 */
 	public function required_columns() {
 		return array_keys( $this->schema() );
+	}
+
+	/**
+	 * Query the embedding column type, also usable in the search query to avoid a round trip.
+	 *
+	 * @return string
+	 */
+	public function embedding_type_sql() {
+		return $this->wpdb()->prepare(
+			"SELECT DATA_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s AND COLUMN_NAME = 'embedding'",
+			$this->table()
+		);
+	}
+
+	/**
+	 * Verify that the existing table stores binary embeddings before reading vectors.
+	 *
+	 * @return true|\WP_Error
+	 */
+	public function check_embedding_column() {
+		return $this->check_embedding_type( $this->wpdb()->get_var( $this->embedding_type_sql() ) );
+	}
+
+	/**
+	 * @param  string|null $type Database column type, or null when unreadable.
+	 * @return true|\WP_Error
+	 */
+	public function check_embedding_type( $type ) {
+
+		$data = [ 'backend' => 'mysql_scan' ];
+
+		if ( null === $type ) {
+			return new \WP_Error( 'jet_ai_search_index_schema', __( 'The embedding column could not be read. Check the index table and the database user privileges.', 'jet-ai-search' ), $data );
+		}
+
+		// Pre-release text columns held JSON, which can have the same byte length as a float32 BLOB.
+		if ( ! in_array( strtolower( $type ), [ 'tinyblob', 'blob', 'mediumblob', 'longblob' ], true ) ) {
+			return new \WP_Error( 'jet_ai_search_index_schema', __( 'The index table was created by an earlier development version that stored embeddings as text. Drop the table, delete the jet_ai_search_mysql_scan_dimension option, and fetch your content again.', 'jet-ai-search' ), $data );
+		}
+
+		return true;
+
 	}
 
 	/**

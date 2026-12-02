@@ -5,6 +5,8 @@ use JET_AI_Search\Tests\Mysql_Test_Case;
 use JET_AI_Search\Tests\Test_DB;
 use JET_AI_Search\Vector_Index\Adapters\Mysql_Scan\DB;
 use JET_AI_Search\Vector_Index\Adapters\Mysql_Scan\Index;
+use JET_AI_Search\Vector_Index\Vector_Codec;
+use JET_AI_Search\Tests\Vectors;
 
 /**
  * Counts the keyset pages mysql_scan search reads.
@@ -92,7 +94,7 @@ class ScanSearchBatchTest extends Mysql_Test_Case {
 		for ( $row = 2; $row <= 1201; $row++ ) {
 			$post_id  = $row > 600 ? $row - 600 : $row;
 			$type     = 0 === $post_id % 3 ? 'page' : 'post';
-			$values[] = $this->db->prepare( '(%d, %s, %s, %s, %s, %s)', $post_id, $type, "Post $post_id", "https://example.org/?p=$post_id", "Fragment $row", wp_json_encode( $this->vector( $row ) ) );
+			$values[] = $this->db->prepare( '(%d, %s, %s, %s, %s, %s)', $post_id, $type, "Post $post_id", "https://example.org/?p=$post_id", "Fragment $row", pack( 'g*', ...$this->vector( $row ) ) );
 			if ( 200 === count( $values ) || 1201 === $row ) {
 				$this->assertNotFalse( $this->db->query( "INSERT INTO `$table` (post_id, source, post_title, post_url, fragment, embedding) VALUES " . implode( ', ', $values ) ) );
 				$values = [];
@@ -161,7 +163,7 @@ class ScanSearchBatchTest extends Mysql_Test_Case {
 			if ( ! empty( $options['post_types'] ) && ! in_array( $row->source, $options['post_types'], true ) ) {
 				continue;
 			}
-			$distance = Index::distance( json_decode( $row->embedding, true ), $this->query );
+			$distance = Index::distance( Vector_Codec::decode( $row->embedding, self::D ), $this->query );
 			if ( $distance < $options['threshold'] ) {
 				$matches[] = [ 'post_id' => (int) $row->post_id, 'distance' => $distance ];
 			}
@@ -236,7 +238,7 @@ class ScanSearchBatchTest extends Mysql_Test_Case {
 	public function test_paged_scan_uses_one_snapshot_during_a_replacement() {
 		$options = [ 'threshold' => 0.01 ];
 		$table   = $this->prefix . 'jet_ai_embeddings_index';
-		$this->assertSame( 1, $this->db->update( $table, [ 'embedding' => wp_json_encode( $this->query ) ], [ 'ID' => 601 ] ) );
+		$this->assertSame( 1, $this->db->update( $table, [ 'embedding' => pack( 'g*', ...$this->query ) ], [ 'ID' => 601 ] ) );
 		$this->assertNotFalse( $this->db->query( 'SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED' ) );
 
 		$writer_db = Test_DB::connect( $this->prefix );
@@ -249,7 +251,7 @@ class ScanSearchBatchTest extends Mysql_Test_Case {
 			};
 
 			$this->assertSame( [ [ 'post_id' => 1, 'distance' => 0.0 ] ], $this->index->search( $this->query, $options ) );
-			$this->assertSame( [ [ 'post_id' => 1, 'distance' => 0.005 ] ], $this->index->search( $this->query, $options ) );
+			$this->assertSame( [ [ 'post_id' => 1, 'distance' => Vectors::f32( 0.005 ) ] ], $this->index->search( $this->query, $options ) );
 			$this->assertSame( 'READ-COMMITTED', $this->db->get_var( 'SELECT @@transaction_isolation' ) );
 		} finally {
 			$writer_db->close();
@@ -259,7 +261,7 @@ class ScanSearchBatchTest extends Mysql_Test_Case {
 	public function test_large_scan_joins_the_caller_transaction() {
 		$options = [ 'threshold' => 0.01 ];
 		$table   = $this->prefix . 'jet_ai_embeddings_index';
-		$vector  = wp_json_encode( $this->query );
+		$vector  = pack( 'g*', ...$this->query );
 		$this->assertNotFalse( $this->db->query( 'START TRANSACTION' ) );
 		try {
 			$this->assertSame( 1, $this->db->update( $table, [ 'embedding' => $vector ], [ 'ID' => 601 ] ) );
@@ -296,7 +298,7 @@ class ScanSearchBatchTest extends Mysql_Test_Case {
 		}
 
 		// Row 50 lies exactly at 0.5: excluded, so post 50 ranks by its row 650 on another page.
-		$far  = Index::distance( $this->vector( 650 ), $this->query );
+		$far  = Index::distance( Vectors::f32_all( $this->vector( 650 ) ), $this->query );
 		$this->assertLessThan( 0.5, $far );
 		$this->assertContains( [ 'post_id' => 50, 'distance' => $far ], $hits );
 		$this->assertNotContains( 0.5, array_column( $hits, 'distance' ) );
@@ -311,7 +313,7 @@ class ScanSearchBatchTest extends Mysql_Test_Case {
 
 		// Equal distances keep row order: post 120 (row 120) before post 550 (row 1150).
 		$ids = array_column( $at, 'post_id' );
-		$this->assertSame( Index::distance( $this->vector( 120 ), $this->query ), Index::distance( $this->vector( 1150 ), $this->query ) );
+		$this->assertSame( Index::distance( Vectors::f32_all( $this->vector( 120 ) ), $this->query ), Index::distance( Vectors::f32_all( $this->vector( 1150 ) ), $this->query ) );
 		if ( in_array( 550, $ids, true ) ) {
 			$this->assertLessThan( array_search( 550, $ids, true ), array_search( 120, $ids, true ) );
 		}
@@ -327,7 +329,7 @@ class ScanSearchBatchTest extends Mysql_Test_Case {
 
 	public function test_length_mismatch_on_a_later_page_is_reported() {
 		$table = $this->prefix . 'jet_ai_embeddings_index';
-		$this->db->query( "UPDATE `$table` SET embedding = '[0.1, 0.2]' WHERE ID = 1100" );
+		$this->db->query( $this->db->prepare( "UPDATE `$table` SET embedding = %s WHERE ID = 1100", pack( 'g*', 0.1, 0.2 ) ) );
 		$result = $this->index->search( $this->query, [ 'threshold' => 0.5, 'limit' => 10 ] );
 		$this->assertWPError( $result );
 		$this->assertSame( 'jet_ai_search_malformed_vector', $result->get_error_code() );

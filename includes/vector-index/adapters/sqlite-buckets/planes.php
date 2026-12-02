@@ -1,6 +1,8 @@
 <?php
 namespace JET_AI_Search\Vector_Index\Adapters\Sqlite_Buckets;
 
+use JET_AI_Search\Vector_Index\Vector_Codec;
+
 if ( ! defined( 'WPINC' ) ) {
 	die;
 }
@@ -13,8 +15,6 @@ class Planes {
 	const FORMAT = 1;
 	const SETS = 4;
 	const PER_SET = 12;
-
-	private const FLOAT32_MAX = 3.4028234663852886e38;
 
 	/**
 	 * Draw a uniformly distributed unit direction and encode it as little-endian float32.
@@ -72,15 +72,7 @@ class Planes {
 	 * @return string|null Encoded embedding, or null for invalid dimensions or values.
 	 */
 	public static function encode( $vector, $dimension ) {
-		if ( ! is_array( $vector ) || (int) $dimension !== count( $vector ) ) {
-			return null;
-		}
-		foreach ( $vector as $coordinate ) {
-			if ( ( ! is_int( $coordinate ) && ! is_float( $coordinate ) ) || ! is_finite( $coordinate ) || abs( $coordinate ) > self::FLOAT32_MAX ) {
-				return null;
-			}
-		}
-		return pack( 'g*', ...array_values( $vector ) );
+		return Vector_Codec::encode( $vector, $dimension );
 	}
 
 	/**
@@ -91,16 +83,7 @@ class Planes {
 	 * @return float[]|null Ordered finite coordinates or null for an invalid BLOB.
 	 */
 	public static function decode( $bytes, $dimension ) {
-		if ( ! is_string( $bytes ) || (int) $dimension * 4 !== strlen( $bytes ) ) {
-			return null;
-		}
-		$coordinates = array_values( unpack( 'g*', $bytes ) );
-		foreach ( $coordinates as $coordinate ) {
-			if ( ! is_finite( $coordinate ) ) {
-				return null;
-			}
-		}
-		return $coordinates;
+		return Vector_Codec::decode( $bytes, $dimension );
 	}
 
 	/**
@@ -114,10 +97,7 @@ class Planes {
 	 * @return float[]|null Finite coordinates keyed 1 … D, or null for an invalid BLOB.
 	 */
 	public static function decode_unchecked( $bytes, $dimension ) {
-		if ( ! is_string( $bytes ) || (int) $dimension * 4 !== strlen( $bytes ) || self::has_non_finite( $bytes ) ) {
-			return null;
-		}
-		return unpack( 'g*', $bytes );
+		return Vector_Codec::decode_unchecked( $bytes, $dimension );
 	}
 
 	/**
@@ -130,7 +110,7 @@ class Planes {
 	 * @return bool
 	 */
 	public static function has_non_finite( $bytes ) {
-		return 0 !== preg_match( '/\A(?:.{4})*?..[\x80-\xFF][\x7F\xFF]/s', $bytes );
+		return Vector_Codec::has_non_finite( $bytes );
 	}
 
 	/**

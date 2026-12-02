@@ -5,6 +5,7 @@ use JET_AI_Search\Data;
 use JET_AI_Search\Vector_Index\Distance;
 use JET_AI_Search\Vector_Index\Index_Interface;
 use JET_AI_Search\Vector_Index\Transaction;
+use JET_AI_Search\Vector_Index\Vector_Codec;
 
 // If this file is called directly, abort.
 if ( ! defined( 'WPINC' ) ) {
@@ -16,9 +17,11 @@ if ( ! defined( 'WPINC' ) ) {
  *
  * This is the original plugin implementation moved behind the shared contract.
  *
+ * Embeddings are little-endian float32 BLOBs of 4 × D bytes (Vector_Codec, STORE-002).
+ *
  * The embedding dimension D of the table is kept in the autoloaded site option RECORD_OPTION,
  * `{ dimension: int, complete: bool }` (API-002). Without a record, an empty or missing table is
- * unbound and a table with rows is a legacy index at 1536.
+ * unbound and a table with rows has the D of its stored byte length.
  */
 class Index implements Index_Interface {
 
@@ -100,6 +103,25 @@ class Index implements Index_Interface {
 	 */
 	private function write_post( $post_id, array $fragments ) {
 
+		// Encode every vector before any statement: D finite numbers within the float32 range.
+		$encoded = [];
+
+		foreach ( $fragments as $fragment ) {
+
+			if ( empty( $fragment['embedding'] ) || ! is_array( $fragment['embedding'] ) ) {
+				return new \WP_Error( 'jet_ai_search_invalid_fragment', 'Fragment has no embedding.' );
+			}
+
+			$bytes = Vector_Codec::encode( $fragment['embedding'], count( $fragment['embedding'] ) );
+
+			if ( null === $bytes ) {
+				return new \WP_Error( 'jet_ai_search_invalid_fragment', 'Embeddings must contain only finite numbers within the single-precision range.' );
+			}
+
+			$encoded[] = $bytes;
+
+		}
+
 		// Validate every vector against the recorded D before any statement (API-002). The first
 		// non-empty write records D; it runs before SET TRANSACTION so it cannot consume it.
 		$valid = $this->validate_dimension( $fragments );
@@ -126,18 +148,15 @@ class Index implements Index_Interface {
 
 		$rows = [];
 
-		foreach ( $fragments as $fragment ) {
-
-			if ( empty( $fragment['embedding'] ) || ! is_array( $fragment['embedding'] ) ) {
-				return new \WP_Error( 'jet_ai_search_invalid_fragment', 'Fragment has no embedding.' );
-			}
+		foreach ( array_values( $fragments ) as $position => $fragment ) {
 
 			$rows[] = [
 				'post_id'    => $post_id,
 				'post_title' => isset( $fragment['post_title'] ) ? (string) $fragment['post_title'] : '',
 				'post_url'   => isset( $fragment['post_url'] ) ? (string) $fragment['post_url'] : '',
 				'fragment'   => isset( $fragment['fragment'] ) ? (string) $fragment['fragment'] : '',
-				'embedding'  => wp_json_encode( array_map( 'floatval', array_values( $fragment['embedding'] ) ) ),
+				// Bound as %s: mysqli escaping keeps every byte of the BLOB (STORE-002).
+				'embedding'  => $encoded[ $position ],
 				'source'     => isset( $fragment['source'] ) ? (string) $fragment['source'] : '',
 			];
 
@@ -187,6 +206,12 @@ class Index implements Index_Interface {
 			return [ 'posts' => [], 'next_cursor' => $after_post_id, 'done' => true ];
 		}
 
+		$schema = $this->db->check_embedding_column();
+
+		if ( is_wp_error( $schema ) ) {
+			return $schema;
+		}
+
 		$wpdb  = $this->wpdb();
 		$table = $this->db->table();
 
@@ -225,12 +250,6 @@ class Index implements Index_Interface {
 
 		foreach ( (array) $rows as $row ) {
 
-			$embedding = json_decode( $row['embedding'], true );
-
-			if ( ! is_array( $embedding ) || empty( $embedding ) ) {
-				return new \WP_Error( 'jet_ai_search_malformed_vector', sprintf( 'Malformed embedding in row %d.', $row['ID'] ) );
-			}
-
 			$post_id = absint( $row['post_id'] );
 
 			if ( null === $dimension ) {
@@ -240,8 +259,11 @@ class Index implements Index_Interface {
 				}
 			}
 
-			if ( count( $embedding ) !== $dimension ) {
-				return $this->length_error( $post_id, count( $embedding ), $dimension );
+			// Finite float32 values, as stored (STORE-002 export).
+			$embedding = Vector_Codec::decode( $row['embedding'], (int) $dimension );
+
+			if ( null === $embedding ) {
+				return $this->corrupt_error( $post_id, $row['embedding'], $dimension );
 			}
 
 			$posts[ $post_id ][] = [
@@ -250,7 +272,7 @@ class Index implements Index_Interface {
 				'post_url'   => $row['post_url'],
 				'fragment'   => $row['fragment'],
 				'source'     => $row['source'],
-				'embedding'  => array_map( 'floatval', $embedding ),
+				'embedding'  => $embedding,
 			];
 
 		}
@@ -368,7 +390,8 @@ class Index implements Index_Interface {
 			return new \WP_Error( 'jet_ai_search_invalid_query', sprintf( 'The query embedding has %1$d numbers, but the index uses %2$d.', count( $embedding ), $dimension ) );
 		}
 
-		$embedding = array_map( 'floatval', array_values( $embedding ) );
+		// Decoded rows are keyed 1 … D (Vector_Codec::decode_unchecked()); key the query the same way.
+		$embedding = array_combine( range( 1, $dimension ), array_map( 'floatval', array_values( $embedding ) ) );
 		$best      = $this->scan_best_fragments( $embedding, $post_types, $dimension, $threshold );
 
 		if ( is_wp_error( $best ) ) {
@@ -419,7 +442,8 @@ class Index implements Index_Interface {
 			$filter = ' AND `source` IN (' . implode( ', ', array_fill( 0, count( $post_types ), '%s' ) ) . ')';
 		}
 
-		$sql           = "SELECT ID, post_id, embedding FROM `$table` WHERE ID > %d$filter ORDER BY ID ASC";
+		$type_sql      = $this->db->embedding_type_sql();
+		$sql           = "SELECT ID, post_id, embedding, ($type_sql) AS embedding_type FROM `$table` WHERE ID > %d$filter ORDER BY ID ASC";
 		$page_sql      = $sql . ' LIMIT %d';
 		$first_args    = array_merge( [ 0 ], $post_types );
 		$connection    = $wpdb->dbh;
@@ -479,19 +503,24 @@ class Index implements Index_Interface {
 					return $this->db_error( $read_error );
 				}
 
+				if ( ! empty( $wpdb->last_result ) ) {
+					$schema = $this->db->check_embedding_type( $wpdb->last_result[0]->embedding_type );
+
+					if ( is_wp_error( $schema ) ) {
+						return $schema;
+					}
+				}
+
 				foreach ( $wpdb->last_result as $row ) {
 					$last_id = (int) $row->ID;
-					$vector  = json_decode( $row->embedding, true );
+					$vector  = Vector_Codec::decode_unchecked( $row->embedding, $dimension );
 
-					if ( ! is_array( $vector ) || empty( $vector ) ) {
-						continue;
+					// Wrong length, or a NaN or infinity anywhere in the BLOB.
+					if ( null === $vector ) {
+						return $this->corrupt_error( absint( $row->post_id ), $row->embedding, $dimension );
 					}
 
-					if ( count( $vector ) !== $dimension ) {
-						return $this->length_error( absint( $row->post_id ), count( $vector ), $dimension );
-					}
-
-					$distance = Distance::within( $vector, $embedding, $dimension, $threshold, $cutoff );
+					$distance = Distance::within( $vector, $embedding, $dimension, $threshold, $cutoff, 1 );
 
 					if ( null === $distance ) {
 						continue;
@@ -523,8 +552,8 @@ class Index implements Index_Interface {
 	/**
 	 * {@inheritdoc}
 	 *
-	 * The recorded D; without a record, null for a missing or empty table and 1536 for a legacy table.
-	 * Writes nothing.
+	 * The recorded D; without a record, null for a missing or empty table and the stored D of a table
+	 * with rows. Writes nothing.
 	 */
 	public function get_dimension() {
 
@@ -538,13 +567,7 @@ class Index implements Index_Interface {
 			return $record['dimension'];
 		}
 
-		$rows = $this->has_rows();
-
-		if ( is_wp_error( $rows ) ) {
-			return $rows;
-		}
-
-		return $rows ? Data::LEGACY_EMBEDDING_DIMENSION : null;
+		return $this->stored_dimension();
 
 	}
 
@@ -709,32 +732,54 @@ class Index implements Index_Interface {
 	}
 
 	/**
-	 * Whether the table exists and holds at least one row. Read-only.
+	 * D of a stored row, for a table without a record: its byte length / 4. Read-only.
 	 *
-	 * @return bool|\WP_Error
+	 * @return int|null|\WP_Error Null for a missing or empty table.
 	 */
-	private function has_rows() {
+	private function stored_dimension() {
 
 		if ( ! $this->db->is_table_exists() ) {
-			return false;
+			return null;
 		}
 
-		$wpdb  = $this->wpdb();
-		$table = $this->db->table();
-		$row   = $wpdb->get_var( "SELECT 1 FROM `$table` LIMIT 1" );
+		$wpdb     = $this->wpdb();
+		$table    = $this->db->table();
+		$type_sql = $this->db->embedding_type_sql();
+		$row      = $wpdb->get_row( "SELECT post_id, LENGTH(embedding) AS byte_length, ($type_sql) AS embedding_type FROM `$table` ORDER BY ID ASC LIMIT 1" );
 
 		if ( $wpdb->last_error ) {
 			return $this->db_error( 'Could not read the search index.' );
 		}
 
-		return null !== $row;
+		if ( null === $row ) {
+			return null;
+		}
+
+		$schema = $this->db->check_embedding_type( $row->embedding_type );
+
+		if ( is_wp_error( $schema ) ) {
+			return $schema;
+		}
+
+		$length    = (int) $row->byte_length;
+		$dimension = 0 === $length % 4 ? Data::parse_dimension( intdiv( $length, 4 ) ) : null;
+
+		if ( null === $dimension ) {
+			return new \WP_Error(
+				'jet_ai_search_malformed_vector',
+				sprintf( 'The search index holds an embedding of %d bytes, which is not a supported dimension.', $length ),
+				[ 'backend' => 'mysql_scan', 'post_id' => absint( $row->post_id ) ]
+			);
+		}
+
+		return $dimension;
 
 	}
 
 	/**
 	 * Check that every fragment has the table's D, recording D on the first non-empty write.
 	 *
-	 * Without a record, a legacy table (rows present) is recorded as 1536 and an empty one as the
+	 * Without a record, a table with rows is recorded at its stored D and an empty one at the
 	 * fragments' D. The record is inserted only if absent, in one statement, then read back from the
 	 * database: of two concurrent first writers with different lengths, one fails here without writing.
 	 *
@@ -769,13 +814,13 @@ class Index implements Index_Interface {
 
 		if ( null === $record ) {
 
-			$rows = $this->has_rows();
+			$stored = $this->stored_dimension();
 
-			if ( is_wp_error( $rows ) ) {
-				return $rows;
+			if ( is_wp_error( $stored ) ) {
+				return $stored;
 			}
 
-			$dimension = $rows ? Data::LEGACY_EMBEDDING_DIMENSION : $length;
+			$dimension = null === $stored ? $length : $stored;
 
 			if ( null === Data::parse_dimension( $dimension ) ) {
 				return $this->invalid_length( $length );
@@ -850,6 +895,30 @@ class Index implements Index_Interface {
 			sprintf( 'post %1$d has a stored embedding of %2$d numbers instead of %3$d', $post_id, $length, $dimension ),
 			[ 'backend' => 'mysql_scan', 'post_id' => $post_id ]
 		);
+	}
+
+	/**
+	 * A stored BLOB that is not D finite float32 values.
+	 *
+	 * @param  int   $post_id
+	 * @param  mixed $bytes
+	 * @param  int   $dimension
+	 * @return \WP_Error
+	 */
+	private function corrupt_error( $post_id, $bytes, $dimension ) {
+
+		$length = is_string( $bytes ) ? strlen( $bytes ) : 0;
+
+		if ( 0 === $length % 4 && $length !== $dimension * 4 ) {
+			return $this->length_error( $post_id, intdiv( $length, 4 ), $dimension );
+		}
+
+		return new \WP_Error(
+			'jet_ai_search_malformed_vector',
+			sprintf( 'post %1$d has a stored embedding that is not %2$d finite single-precision numbers', $post_id, $dimension ),
+			[ 'backend' => 'mysql_scan', 'post_id' => $post_id ]
+		);
+
 	}
 
 	/**
