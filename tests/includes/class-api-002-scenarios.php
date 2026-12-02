@@ -4,6 +4,7 @@ namespace JET_AI_Search\Tests;
 use JET_AI_Search\Auto_Fetch;
 use JET_AI_Search\Data;
 use JET_AI_Search\Plugin;
+use JET_AI_Search\Secret_Box;
 use JET_AI_Search\Settings;
 use JET_AI_Search\Vector_Index\Index_Interface;
 use JET_AI_Search\Vector_Index\Registry;
@@ -589,7 +590,7 @@ class Api_002_Scenarios {
 
 	/** AC-03: a legacy option resolves 1536 without writing, and a save keeps 1536. */
 	private function scenario_settings_legacy() {
-		update_option( self::OPTION, [ 'api_key' => 'test-key', 'mode' => 'all', 'strictness' => 0.7, 'limit' => 10, 'auto_fetch' => [] ], false );
+		update_option( self::OPTION, [ 'api_key' => Secret_Box::encrypt( 'test-key' ), 'mode' => 'all', 'strictness' => 0.7, 'limit' => 10, 'auto_fetch' => [] ], false );
 		$this->refresh();
 		$this->log_queries();
 		$resolved = method_exists( Data::class, 'get_embedding_dimension' ) ? Data::get_embedding_dimension() : null;
@@ -870,7 +871,7 @@ class Api_002_Scenarios {
 
 	/** AC-03 per backend: a legacy index at 1536 keeps working without a re-index. */
 	private function scenario_legacy() {
-		update_option( self::OPTION, [ 'api_key' => 'test-key', 'mode' => 'all', 'strictness' => 1.2, 'limit' => 10, 'auto_fetch' => [] ], false );
+		update_option( self::OPTION, [ 'api_key' => Secret_Box::encrypt( 'test-key' ), 'mode' => 'all', 'strictness' => 1.2, 'limit' => 10, 'auto_fetch' => [] ], false );
 		$this->refresh();
 		$this->activate_backend();
 		$posts = $this->posts();
@@ -1380,7 +1381,7 @@ class Api_002_Scenarios {
 	 * @param int $dimension
 	 */
 	private function set_dimension( $dimension ) {
-		update_option( self::OPTION, [ 'api_key' => 'test-key', 'mode' => 'all', 'strictness' => 1.2, 'limit' => 10, 'auto_fetch' => [], 'embedding_dimension' => $dimension ], false );
+		update_option( self::OPTION, [ 'api_key' => Secret_Box::encrypt( 'test-key' ), 'mode' => 'all', 'strictness' => 1.2, 'limit' => 10, 'auto_fetch' => [], 'embedding_dimension' => $dimension ], false );
 		$this->refresh();
 	}
 

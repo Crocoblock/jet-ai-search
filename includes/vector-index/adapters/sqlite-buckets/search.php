@@ -2,7 +2,7 @@
 namespace JET_AI_Search\Vector_Index\Adapters\Sqlite_Buckets;
 
 use JET_AI_Search\Settings;
-use JET_AI_Search\Vector_Index\Adapters\Mysql_Scan\Index as Scan_Index;
+use JET_AI_Search\Vector_Index\Distance;
 use PDO;
 use PDOException;
 use PDOStatement;
@@ -100,6 +100,9 @@ class Search {
 		$limit_parameter = 4 + count( $types );
 		$seen = [];
 		$hits = [];
+		// Candidates decode 1-based (Planes::decode_unchecked()); key the query the same way once.
+		$query = array_combine( range( 1, count( $query ) ), $query );
+		$cutoff = Distance::cutoff( $threshold );
 
 		for ( $radius = 0; $radius <= self::MAX_RADIUS; ++$radius ) {
 			$candidates = [];
@@ -113,7 +116,7 @@ class Search {
 			}
 
 			foreach ( array_chunk( $candidates, self::FRAGMENT_BATCH ) as $keys ) {
-				$valid = self::score_batch( $db, $keys, $query, $types, $threshold, $hits );
+				$valid = self::score_batch( $db, $keys, $query, $types, $threshold, $cutoff, $hits );
 				if ( ! $valid ) {
 					return Database::error(
 						'search',
@@ -218,14 +221,16 @@ class Search {
 	 *
 	 * @param PDO      $db Generation connection.
 	 * @param int[]    $keys Distinct primary keys for this batch.
-	 * @param float[]  $query Rounded query vector.
+	 * @param float[]  $query Rounded query vector keyed 1 … D.
 	 * @param string[] $types Eligible types, or an empty array for all.
 	 * @param float    $threshold Exclusive distance cutoff.
+	 * @param float    $cutoff Distance::cutoff( $threshold ).
 	 * @param array    $hits Best qualifying hits keyed by post ID, updated in place.
 	 * @return bool Whether all requested candidates are valid and present.
 	 * @throws PDOException If SQLite cannot read the fragment batch.
 	 */
-	private static function score_batch( PDO $db, array $keys, array $query, array $types, float $threshold, array &$hits ): bool {
+	private static function score_batch( PDO $db, array $keys, array $query, array $types, float $threshold, float $cutoff, array &$hits ): bool {
+		$dimension = count( $query );
 		$placeholders = implode( ', ', array_fill( 0, count( $keys ), '?' ) );
 		// PDO can expose SQLite TEXT and BLOB values as the same PHP string.
 		$statement = $db->prepare( "SELECT CASE WHEN typeof(post_id) = 'integer' THEN post_id END,
@@ -244,12 +249,14 @@ class Search {
 			if ( $id < 1 || ( $post_id !== $id && $post_id !== (string) $id ) || ( $types && ! in_array( $post_type, $types, true ) ) ) {
 				return false;
 			}
-			$vector = Planes::decode( $blob, count( $query ) );
+			// Rejects a wrong length and any non-finite coordinate before scoring.
+			$vector = Planes::decode_unchecked( $blob, $dimension );
 			if ( null === $vector ) {
 				return false;
 			}
-			$distance = Scan_Index::distance( $vector, $query );
-			if ( $distance < $threshold && ( ! isset( $hits[ $id ] ) || $distance < $hits[ $id ]['distance'] ) ) {
+			// Exact distance for qualifying fragments; others stop summing at the cutoff.
+			$distance = Distance::within( $vector, $query, $dimension, $threshold, $cutoff, 1 );
+			if ( null !== $distance && ( ! isset( $hits[ $id ] ) || $distance < $hits[ $id ]['distance'] ) ) {
 				$hits[ $id ] = [ 'post_id' => $id, 'distance' => $distance ];
 			}
 			++$read;

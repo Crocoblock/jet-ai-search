@@ -141,6 +141,8 @@ A visitor whose search is eligible for semantic ranking sees matching WordPress 
 - At most 4096 fragments are read per search, in at most 500 per statement: up to about 24 MB of vector data at D = 1536. Only post ID, post type and embedding are read.
 - The query's four codes are computed once per search, from 48 dot products over D coordinates. Planes are read once per search.
 - Retrieval keeps the planes, the set of collected row keys, at most one batch of decoded candidates and one best distance per post in memory.
+- Candidates are decoded with `Planes::decode_unchecked()`: `unpack('g*')` keyed 1 … D, with no per-coordinate PHP loop. Non-finite coordinates are still rejected before scoring, by a byte-level scan for an all-ones float32 exponent, so a NaN or infinity anywhere in the vector returns the invalid-candidate error even when the distance loop would stop before reaching it. `Planes::decode()` is unchanged for planes, the query and other callers.
+- Distances use `Vector_Index\Distance` (see [SEARCH-002](SEARCH-002.md#server-side-contract)): squared differences in coordinate order, checked every 64 coordinates against a bound slightly above threshold², with the square root taken only for candidates that can qualify. Returned distances and membership are identical to the full computation.
 - The read transaction is held for the length of one search. A writer waiting to commit behind it waits at most STORE-005's busy timeout.
 
 ---

@@ -19,7 +19,10 @@ class Sqlite_Search_Benchmark {
 		global $wpdb;
 		$original = $wpdb;
 		$prefix = 'jt_sqlite_search_' . bin2hex( random_bytes( 4 ) ) . '_';
-		$wpdb = Test_DB::connect( $prefix );
+		$connection = Test_DB::connect( $prefix );
+		// Stock MySQL keeps its dimension record in the site's options table (API-002).
+		Test_DB::create_options_table( $connection );
+		$wpdb = $connection;
 		try {
 			return $operation( ( new Registry() )->get( 'mysql_scan' )->create_index() );
 		} finally {

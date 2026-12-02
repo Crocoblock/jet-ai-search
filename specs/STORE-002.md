@@ -27,7 +27,8 @@ The strategy uses WordPress's database connection. The existing database helper 
 
 - Before provisioning the table and starting the replacement transaction, `replace_post_fragments()` issues a one-shot `SET TRANSACTION READ WRITE`. MySQL and MariaDB refuse it (error 1568) while a transaction is open, it commits nothing, needs no privilege and leaves the isolation level unchanged.
 - If it is refused, the replacement returns a `WP_Error` with a safe message saying that another transaction is open on this connection, and it issues no DDL, `START TRANSACTION`, `COMMIT` or `ROLLBACK`. The caller's work stays uncommitted.
-- Single-statement operations (`delete_post`, an empty replacement, `clear`, counts, export and search) start no transaction. Inside a caller's transaction they join it and are rolled back with it.
+- Search uses a one-shot `SET TRANSACTION ISOLATION LEVEL REPEATABLE READ` before starting a snapshot for a multi-page scan. If the caller has a transaction open, search reads all candidates in one statement in that transaction, without committing or rolling it back. See [SEARCH-002](SEARCH-002.md).
+- Deletes, empty replacements, counts and export start no transaction.
 
 ## Availability and migration
 

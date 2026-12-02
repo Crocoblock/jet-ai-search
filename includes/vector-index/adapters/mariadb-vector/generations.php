@@ -127,6 +127,11 @@ class Generations {
 			if ( ! $this->exists( $this->table( $generation ) ) ) {
 				return __( 'The generation table is missing or unavailable.', 'jet-ai-search' );
 			}
+			// Metadata that names another D than the table's column is a dimension problem.
+			$column = $this->column_dimension( $generation );
+			if ( null !== $column && $column !== $recorded ) {
+				return __( 'The generation metadata has an incompatible embedding dimension.', 'jet-ai-search' );
+			}
 			return __( 'The generation vector index is missing or is incompatible with Euclidean embeddings.', 'jet-ai-search' );
 		}
 		return '';
@@ -162,6 +167,18 @@ class Generations {
 			1
 		), ARRAY_A );
 		return str_replace( '``', '`', $key[1] ) === ( $plan['key'] ?? null );
+	}
+
+	/**
+	 * D declared by the generation table's embedding column. Read only on a failed index check.
+	 *
+	 * @param int $generation Reserved generation number.
+	 * @return int|null Column dimension, or null when it cannot be read.
+	 */
+	private function column_dimension( $generation ) {
+		$table = $this->table( $generation );
+		$ddl = $this->wpdb->get_var( "SET STATEMENT sql_mode = '', sql_quote_show_create = 1 FOR SHOW CREATE TABLE `$table`", 1 );
+		return is_string( $ddl ) && preg_match( '/^[ \t]+`embedding` vector\((\d+)\)/im', $ddl, $match ) ? (int) $match[1] : null;
 	}
 
 	/**

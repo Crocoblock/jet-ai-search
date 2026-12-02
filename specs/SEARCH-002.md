@@ -19,9 +19,15 @@ The `mysql_scan` strategy takes an already-generated query embedding. It reads r
 
 The strategy decodes and scores every eligible fragment in PHP using exact Euclidean distance. It keeps distances strictly below the threshold, orders them by ascending distance, deduplicates by post ID, and applies the distinct-post limit. It returns the shared hits defined in [SEARCH-001](SEARCH-001.md).
 
+The first read fetches up to 501 rows. If at most 500 are returned, that read supplies all candidates. For larger InnoDB scans the strategy restarts from the first row in a read-only, repeatable-read snapshot. It reads keyset pages of `Index::SEARCH_BATCH` (500): `WHERE ID > %d [AND source IN (...)] ORDER BY ID ASC LIMIT 500`, continuing after the last ID read until a short page. If the caller has a transaction open or the table uses another engine, one unpaged statement supplies all candidates.
+
+A database error on any page returns the `jet_ai_search_index_db_error` diagnostic, and a stored vector of another length on any page returns `jet_ai_search_malformed_vector`, with no partial result. During the scan the strategy keeps only each post's best qualifying distance and the row ID that produced it (the earliest row wins a tie), then sorts by distance and then row ID and applies the limit. This returns exactly the hits of the former single read and stable sort.
+
+Distances are computed by `Vector_Index\Distance`, which sums squared differences in coordinate order and checks the partial sum every 64 coordinates against a bound slightly above threshold². A fragment stops being summed once that bound proves it cannot qualify; a qualifying fragment is always summed completely, so its distance is identical to `Index::distance()`, which stays available to other callers. A threshold of zero or less matches nothing.
+
 ## Performance considerations
 
-Each lookup reads and scores all eligible vectors and sorts matching fragments. Read volume and scoring work grow with the number of eligible fragments. This backend serves as the exact reference when evaluating approximate implementations.
+Each lookup reads and scores all eligible vectors. Read volume and decoding work grow with the number of eligible fragments. A paged scan holds one page of rows plus one best distance per matching post, and only matching posts are sorted. The early cutoff skips most of the arithmetic for fragments far from the query, but every row is still read and JSON-decoded. This backend serves as the exact reference when evaluating approximate implementations.
 
 ## Current implementation and known gaps
 

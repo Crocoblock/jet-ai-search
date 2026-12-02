@@ -21,7 +21,9 @@ class LiveGenerationTest extends Mysql_Test_Case {
 			'table dropped'      => [ 'drop', 'missing' ],
 			'schema version 2'   => [ 'schema_version = 2', 'schema' ],
 			'different model'    => [ "model = 'text-embedding-ada-002'", 'model' ],
-			'different dimension' => [ 'dimension = 768', 'dimension' ],
+			// A D other than the setting is reported through the embedding status (API-002); only an
+			// unsupported D makes the generation unusable.
+			'unsupported dimension' => [ 'dimension = 300', 'dimension' ],
 		];
 	}
 

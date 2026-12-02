@@ -3,6 +3,7 @@ namespace JET_AI_Search\Tests;
 
 use JET_AI_Search\Data;
 use JET_AI_Search\Plugin;
+use JET_AI_Search\Secret_Box;
 use JET_AI_Search\Settings;
 use JET_AI_Search\Vector_Index\Registry;
 use PHPUnit\Framework\Assert as A;
@@ -338,7 +339,7 @@ class Sqlite_Operations_Scenarios extends Sqlite_Scenarios {
 			}
 		};
 		$setting = (array) $existing_settings;
-		$setting['api_key'] = 'store-005-fixture';
+		$setting['api_key'] = Secret_Box::encrypt( 'store-005-fixture' );
 		$setting['mode'] = 'all';
 		$setting['auto_fetch'] = [];
 		update_option( $plugin->slug(), $setting );

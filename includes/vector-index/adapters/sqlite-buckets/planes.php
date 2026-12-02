@@ -104,6 +104,36 @@ class Planes {
 	}
 
 	/**
+	 * Search-path decode of a little-endian float32 BLOB (SEARCH-005, "Scoring and ranking").
+	 *
+	 * Unlike decode(), returns unpack()'s 1-based array and runs no per-coordinate PHP loop. Non-finite
+	 * coordinates are still rejected, by a byte-level scan for an all-ones float32 exponent.
+	 *
+	 * @param mixed $bytes Stored SQLite value.
+	 * @param int   $dimension The generation's D; the BLOB must be 4 × D bytes.
+	 * @return float[]|null Finite coordinates keyed 1 … D, or null for an invalid BLOB.
+	 */
+	public static function decode_unchecked( $bytes, $dimension ) {
+		if ( ! is_string( $bytes ) || (int) $dimension * 4 !== strlen( $bytes ) || self::has_non_finite( $bytes ) ) {
+			return null;
+		}
+		return unpack( 'g*', $bytes );
+	}
+
+	/**
+	 * Whether a little-endian float32 byte string holds an infinity or NaN.
+	 *
+	 * A float32 is non-finite exactly when its eight exponent bits are all set: the high bit of its
+	 * third byte and the low seven bits of its fourth byte.
+	 *
+	 * @param string $bytes Whole float32 values, 4 bytes each.
+	 * @return bool
+	 */
+	public static function has_non_finite( $bytes ) {
+		return 0 !== preg_match( '/\A(?:.{4})*?..[\x80-\xFF][\x7F\xFF]/s', $bytes );
+	}
+
+	/**
 	 * Compute the bucket codes for a float32-decoded vector.
 	 *
 	 * @param float[][][] $sets Validated float32-decoded planes in set and index order.

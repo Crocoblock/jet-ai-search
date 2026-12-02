@@ -38,6 +38,11 @@ tests_add_filter( 'default_option_jet-ai-search', function () {
 	return [ 'embedding_dimension' => 1536 ];
 } );
 
+// Search scenarios count embedding requests per query and some run in fresh worker requests against
+// the same database, so cached query embeddings (SEARCH-001) would leak between them. Only the
+// cache's own tests (QueryEmbeddingCacheTest) turn the persistent layer back on.
+tests_add_filter( 'jet-ai-search/query-embedding-cache-ttl', '__return_zero' );
+
 require Test_Env::tests_dir() . '/includes/bootstrap.php';
 
 require __DIR__ . '/includes/class-test-db.php';

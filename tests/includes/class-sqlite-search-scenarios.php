@@ -3,6 +3,7 @@ namespace JET_AI_Search\Tests;
 
 use JET_AI_Search\Data;
 use JET_AI_Search\Plugin;
+use JET_AI_Search\Secret_Box;
 use JET_AI_Search\Settings;
 use JET_AI_Search\Tests\Sqlite_Search_Fixtures as F;
 use JET_AI_Search\Vector_Index\Registry;
@@ -142,7 +143,7 @@ class Sqlite_Search_Scenarios extends Sqlite_Operations_Scenarios {
 		$index = ( new Registry() )->resolve();
 		$plugin = Plugin::instance();
 		$previous_settings = get_option( $plugin->slug() );
-		update_option( $plugin->slug(), [ 'api_key' => 'sqlite-search-fixture', 'strictness' => '0.45', 'limit' => '4', 'mode' => 'all' ] );
+		update_option( $plugin->slug(), [ 'api_key' => Secret_Box::encrypt( 'sqlite-search-fixture' ), 'strictness' => '0.45', 'limit' => '4', 'mode' => 'all' ] );
 		$plugin->settings = new Settings();
 		$plugin->data = new class extends Data {
 			/**
@@ -176,6 +177,16 @@ class Sqlite_Search_Scenarios extends Sqlite_Operations_Scenarios {
 			public function search( array $embedding, array $options = [] ) {
 				$this->calls[] = [ $embedding, $options ];
 				return $this->index->search( $embedding, $options );
+			}
+
+			/** @return int|null|\WP_Error The strategy's dimension, for the embedding status (API-002). */
+			public function get_dimension() {
+				return $this->index->get_dimension();
+			}
+
+			/** @return bool|\WP_Error */
+			public function is_complete() {
+				return $this->index->is_complete();
 			}
 		};
 		$plugin->vector_index = new class( $spy ) extends Registry {

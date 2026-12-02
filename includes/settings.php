@@ -12,6 +12,9 @@ if ( ! defined( 'WPINC' ) ) {
  * `embedding_dimension` (API-002) has no static default: a site without saved settings resolves to
  * Data::DEFAULT_EMBEDDING_DIMENSION, a saved option without the key to the legacy 1536. It is always
  * read through Data::get_embedding_dimension().
+ *
+ * `api_key` is stored sealed with Secret_Box (API-001) and only ever held in plaintext in memory:
+ * update_settings() encrypts it before writing, get() decrypts it after reading.
  */
 class Settings {
 
@@ -25,6 +28,13 @@ class Settings {
 	const DEFAULT_LIMIT = 10;
 
 	private $settings = [];
+
+	/**
+	 * Decrypted API key for the loaded settings; null until first read.
+	 *
+	 * @var string|null
+	 */
+	private $api_key = null;
 
 	private $defaults = [
 		'api_key'    => '',
@@ -41,6 +51,21 @@ class Settings {
 		}
 
 		$all_settings = array_merge( $this->defaults, $this->settings );
+
+		if ( null === $this->api_key ) {
+			$api_key = Secret_Box::decrypt( $all_settings['api_key'] );
+
+			// Before pluggable.php no key can be derived: answer '' without caching it.
+			if ( ! function_exists( 'wp_salt' ) ) {
+				$all_settings['api_key'] = $api_key;
+			} else {
+				$this->api_key = $api_key;
+			}
+		}
+
+		if ( null !== $this->api_key ) {
+			$all_settings['api_key'] = $this->api_key;
+		}
 
 		$all_settings['embedding_dimension'] = Data::get_embedding_dimension();
 
@@ -83,10 +108,12 @@ class Settings {
 	 * which keeps the currently resolved value (so a legacy site's first save stores 1536).
 	 *
 	 * Saving a new dimension only stores it: stored vectors, tables and external services are untouched.
+	 * The plaintext `api_key` is trimmed and sealed with Secret_Box before it is written.
 	 *
 	 * @param  array $settings Submitted settings.
-	 * @return true|\WP_Error Error, with nothing saved, for an invalid dimension or a dimension change
-	 *                        while a backend switch or re-index is pending.
+	 * @return true|\WP_Error Error, with nothing saved, for an invalid dimension, a dimension change
+	 *                        while a backend switch or re-index is pending, or an API key that cannot
+	 *                        be encrypted.
 	 */
 	public function update_settings( $settings = [] ) {
 		
@@ -100,6 +127,13 @@ class Settings {
 
 		foreach ( $this->defaults as $key => $default ) {
 			$prepared[ $key ] = isset( $settings[ $key ] ) ? $settings[ $key ] : $default;
+		}
+
+		$api_key             = is_scalar( $prepared['api_key'] ) ? trim( (string) $prepared['api_key'] ) : '';
+		$prepared['api_key'] = Secret_Box::encrypt( $api_key );
+
+		if ( is_wp_error( $prepared['api_key'] ) ) {
+			return $prepared['api_key'];
 		}
 
 		// Checking for a pending job and saving share the lock that starting a job takes, so a job can
@@ -125,6 +159,7 @@ class Settings {
 		}
 
 		$this->settings = $saved;
+		$this->api_key  = $api_key;
 
 		return true;
 

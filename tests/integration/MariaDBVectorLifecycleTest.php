@@ -326,7 +326,10 @@ class MariaDBVectorLifecycleTest extends MariaDB_Vector_Test_Case {
 		$this->assertTrue( $adapter->activate_target( $target ) );
 		$this->assertSame( 'retired', $this->metadata()[1]['state'] );
 		$this->assertSame( 'live', $this->metadata()[ $target ]['state'] );
-		$this->assertWPError( $adapter->activate_target( $target ) );
+		// Activating the same, already live latest target again succeeds without changes (API-002 resume).
+		$after = $this->metadata();
+		$this->assertTrue( $adapter->activate_target( $target ) );
+		$this->assertSame( $after, $this->metadata() );
 		$this->assertSame( $rows, array_map( [ $this, 'raw_rows' ], $tables ) );
 		$index = $adapter->create_index();
 		$this->assertSame( [ 'page' => 1 ], $index->count_indexed_posts_by_type() );

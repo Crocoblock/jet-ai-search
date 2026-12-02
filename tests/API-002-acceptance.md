@@ -23,7 +23,31 @@ None of these changes the outcome a criterion requires. Each case's recorded bas
 
 The browser checks used a disposable WordPress copy served by `php -S` on 127.0.0.1:18089, with the `jet_ai_search_ui_tests` database on the MySQL 9 server. A must-use fixture plugin set the fixture administrator's auth cookie on loopback and redirected embeddings to the fake provider. No other installation was touched.
 
-Final runs: MySQL OK (46 tests, 184 assertions). MariaDB OK (11 tests, 44 assertions). The existing suites are listed under Regression checks.
+Final runs: MySQL OK (48 tests, 192 assertions). MariaDB OK (11 tests, 44 assertions). The existing suites are listed under Regression checks.
+
+## Review follow-up
+
+A code review found ten gaps, all fixed. Each fix has a regression case, a browser check or both:
+
+| Review comment | Fix | Check |
+| --- | --- | --- |
+| Record used the global connection | The `mysql_scan` record is read and written through the index's own `$wpdb`. The option cache is used only on the global connection. | `review-fixes`: bound prefix keeps its own record. `ScanCallerTransactionTest`, `NativeVectorRetrievalTest` pass. |
+| Clear could interleave with a replacement | Per-table named lock around validation through commit, and around truncate and record delete | `review-fixes`: Clear waits while another connection holds the lock |
+| A cleared switch target failed readiness | An unbound `mysql_scan` target is ready; only a different recorded D fails | `review-fixes` |
+| Re-promotion after a crash | `activate_target()` succeeds for the job's own target once it is live and latest, in all three generation backends | `review-fixes` (`mysql_vector`); `MariaDBVectorLifecycleTest` |
+| Settings save raced job creation | Pending check and save, and dimension read and job insert, share `Switch_Job::with_dimension_lock()` with fresh reads | `review-fixes`: a save waits for the lock |
+| Stale re-index preselection | `data.dispatch_stats`; the selector refreshes counts and uses the last saved auto-fetch types | Browser: a type fetched and a type enabled on the same page are preselected |
+| Corrupt first post offered recovery | Enable's preflight reports a post-specific read error as the copy error | `enable-copy`: corrupt lowest-ID post |
+| Fetch while unavailable | `data.dispatch_fetch` refuses unless the status is `ready` | `fetch-unavailable` |
+| Warning missing after the first fetch | Fetch completion refreshes counts and the snapshot | Browser: warning shown after the first fetch, without a reload |
+| Loose scope validation | Every scope entry must be a fetchable post-type string before deduplication | `reindex-start`: `[ "post", true ]` rejected |
+
+Existing tests changed with the contract:
+
+- `LiveGenerationTest` now treats an unsupported D (300), not an allowed D other than the setting, as unusable.
+- `MariaDBVectorLifecycleTest` expects re-activating a live latest target to succeed.
+- Fixtures that bind `mysql_scan` to their own prefix (`ScanCallerTransactionTest`, `NativeVectorRetrievalTest`, the MariaDB copy fixture, the SQLite search benchmark) create that site's options table.
+- The SQLite search spy forwards `get_dimension()` and `is_complete()`.
 
 ## Criteria
 
@@ -66,7 +90,9 @@ Final runs: MySQL OK (46 tests, 184 assertions). MariaDB OK (11 tests, 44 assert
 
 | Check | Result |
 | --- | --- |
-| `vendor/bin/phpunit --exclude-group api-002` (MySQL 9) | See summary |
+| `vendor/bin/phpunit --exclude-group api-002` (MySQL 9) | 327 tests, 66 skipped. 7 failures in the full run. 6 were fixed and rerun individually; passing on rerun: `LiveGenerationTest`, `SqliteBucketsSearchWordPressTest`, `ScanCallerTransactionTest`, `NativeVectorRetrievalTest`, and `SqliteBucketsSearchBenchmarkTest` in the slow group. Still failing: `SqliteBucketsTest` `wp-transaction`, from uncommitted `Coordinated_Index` work. API-002 did not change it. The full suite was not rerun after these fixes. |
+| `--group mariadb-vector --exclude-group slow` (MariaDB 11.8) | OK: 79 tests |
+| `--filter MariaDBVectorSearchTest` | OK: 31 tests |
 | SQLite standalone suite | OK: 46 tests, 2 skipped as in the SEARCH-005 record |
 | `php tests/bin/switch-job-harness.php .` | All passed |
 | `php -l` on every changed PHP file | Clean |

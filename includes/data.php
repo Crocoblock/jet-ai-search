@@ -41,8 +41,26 @@ class Data {
 	const STATUS_REINDEXING       = 'reindexing';
 	const STATUS_UNAVAILABLE      = 'unavailable';
 
+	/**
+	 * Transient name prefix of cached query embeddings (SEARCH-001, "Query embedding cache").
+	 */
+	const QUERY_EMBEDDING_CACHE_PREFIX = 'jet_ai_search_qe_';
+
+	/**
+	 * Default lifetime of a cached query embedding, in seconds. Filtered by
+	 * `jet-ai-search/query-embedding-cache-ttl`; zero or less turns the persistent cache off.
+	 */
+	const QUERY_EMBEDDING_CACHE_TTL = 86400;
+
 	private $totals = [];
 	private $stats_error = null;
+
+	/**
+	 * Query embeddings already resolved in this request, keyed by cache key.
+	 *
+	 * @var array<string, float[]>
+	 */
+	private $query_embeddings = [];
 	
 	public function get_stats() {
 
@@ -424,6 +442,107 @@ class Data {
 		ksort( $embeddings );
 
 		return array_values( $embeddings );
+
+	}
+
+	/**
+	 * Embedding of one search query, cached (SEARCH-001, "Query embedding cache").
+	 *
+	 * Looks in a per-request memo, then in a transient, and only then calls get_embeddings(). The key
+	 * covers the model, the requested D and the normalized query text, so a change of either never
+	 * reuses a vector. Only valid vectors are stored; a cached value that is not exactly D finite
+	 * numbers is ignored and the provider is asked again. Indexing never goes through this cache.
+	 *
+	 * @param  string   $query
+	 * @param  int|null $dimension D to request; null uses the saved setting.
+	 * @return float[]|\WP_Error The embedding, or the get_embeddings() error.
+	 */
+	public function get_query_embedding( $query, $dimension = null ) {
+
+		$dimension = null === $dimension ? self::get_embedding_dimension() : (int) $dimension;
+		$key       = self::query_embedding_cache_key( $query, $dimension );
+
+		if ( isset( $this->query_embeddings[ $key ] ) ) {
+			return $this->query_embeddings[ $key ];
+		}
+
+		/**
+		 * Lifetime of cached query embeddings in seconds; zero or less disables the persistent cache.
+		 *
+		 * @param int $ttl
+		 * @param int $dimension
+		 */
+		$ttl = (int) apply_filters( 'jet-ai-search/query-embedding-cache-ttl', self::QUERY_EMBEDDING_CACHE_TTL, $dimension );
+
+		if ( 0 < $ttl ) {
+			$cached = get_transient( $key );
+
+			if ( self::is_valid_embedding( $cached, $dimension ) ) {
+				return $this->query_embeddings[ $key ] = $cached;
+			}
+		}
+
+		$embeddings = $this->get_embeddings( [ $query ], $dimension );
+
+		if ( is_wp_error( $embeddings ) ) {
+			return $embeddings;
+		}
+
+		$embedding = isset( $embeddings[0] ) ? $embeddings[0] : [];
+
+		// get_embeddings() already rejects provider vectors of another length; check again before
+		// keeping anything, so only exactly D finite numbers are ever reused.
+		if ( ! self::is_valid_embedding( $embedding, $dimension ) ) {
+			return $embedding;
+		}
+
+		if ( 0 < $ttl ) {
+			set_transient( $key, $embedding, $ttl );
+		}
+
+		return $this->query_embeddings[ $key ] = $embedding;
+
+	}
+
+	/**
+	 * Transient name of a query embedding: plugin prefix and a hash of the model, the dimension and
+	 * the normalized query (trimmed, whitespace runs collapsed to one space, lowercased).
+	 *
+	 * @param  string $query
+	 * @param  int    $dimension
+	 * @return string
+	 */
+	public static function query_embedding_cache_key( $query, $dimension ) {
+
+		$text       = trim( (string) $query );
+		$collapsed  = preg_replace( '/\s+/u', ' ', $text );
+		$text       = trim( null === $collapsed ? preg_replace( '/\s+/', ' ', $text ) : $collapsed );
+		$text       = function_exists( 'mb_strtolower' ) ? mb_strtolower( $text, 'UTF-8' ) : strtolower( $text );
+
+		return self::QUERY_EMBEDDING_CACHE_PREFIX . md5( self::EMBEDDING_MODEL . '|' . (int) $dimension . '|' . $text );
+
+	}
+
+	/**
+	 * Whether a value is a list of exactly D finite numbers.
+	 *
+	 * @param  mixed $embedding
+	 * @param  int   $dimension
+	 * @return bool
+	 */
+	private static function is_valid_embedding( $embedding, $dimension ) {
+
+		if ( ! is_array( $embedding ) || count( $embedding ) !== (int) $dimension || array_keys( $embedding ) !== range( 0, $dimension - 1 ) ) {
+			return false;
+		}
+
+		foreach ( $embedding as $value ) {
+			if ( ! self::is_finite_number( $value ) ) {
+				return false;
+			}
+		}
+
+		return true;
 
 	}
 

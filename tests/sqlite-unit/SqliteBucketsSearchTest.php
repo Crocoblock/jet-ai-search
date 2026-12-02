@@ -448,6 +448,8 @@ class SqliteBucketsSearchTest extends TestCase {
 			'NULL embedding' => [ 'null' ], 'zero post ID' => [ 'zero' ], 'numeric BLOB post ID' => [ 'blob-id' ],
 			'orphan' => [ 'orphan' ], 'type mismatch' => [ 'type' ],
 			'BLOB post type' => [ 'blob-type' ], 'text embedding' => [ 'text-vector' ], 'unprobed' => [ 'unprobed' ],
+			// Far from the query in the first block, so an early distance cutoff would never reach the last coordinate.
+			'NaN after cutoff' => [ 'late-nan' ], 'infinity after cutoff' => [ 'late-infinity' ],
 		];
 	}
 
@@ -491,6 +493,8 @@ class SqliteBucketsSearchTest extends TestCase {
 			$blob = str_repeat( "\0", 6140 );
 			if ( in_array( $kind, [ 'nan', 'infinity' ], true ) ) {
 				$blob = pack( 'g', 'nan' === $kind ? NAN : INF ) . $blob;
+			} elseif ( in_array( $kind, [ 'late-nan', 'late-infinity' ], true ) ) {
+				$blob = pack( 'g', 10.0 ) . str_repeat( "\0", 6136 ) . pack( 'g', 'late-nan' === $kind ? NAN : INF );
 			}
 			$statement = $db->prepare( 'UPDATE fragments SET embedding = ? WHERE ' . $where );
 			$statement->bindValue( 1, $blob, PDO::PARAM_LOB );

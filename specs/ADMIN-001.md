@@ -51,7 +51,7 @@ render_page enqueues wp-components CSS and the bundled JS with wp-api-fetch, wp-
 
 ## Data model
 
-The jet-ai-search option defaults to api_key="", mode="all", strictness=0.7, limit=10 and auto_fetch=[]. The active backend ID defaults to `mysql_scan` for sites without a saved ID. Save and validate backend changes through the registry in [STORE-001](STORE-001.md). Ordinary settings saves preserve the active ID when no backend change is requested. Local saving and fetching flags are transient. Switch checkpoints and failure diagnostics are site-scoped server state.
+The jet-ai-search option defaults to api_key="" (stored encrypted, see [API-001](API-001.md)), mode="all", strictness=0.7, limit=10 and auto_fetch=[]. The active backend ID defaults to `mysql_scan` for sites without a saved ID. Save and validate backend changes through the registry in [STORE-001](STORE-001.md). Ordinary settings saves preserve the active ID when no backend change is requested. Local saving and fetching flags are transient. Switch checkpoints and failure diagnostics are site-scoped server state.
 
 ## Server-side contract
 
@@ -76,7 +76,7 @@ The compiled script version includes time(), defeating reuse across page loads.
 
 ## Security considerations
 
-The API key is stored in the option and localized in full to the admin page. UI ranges and types are not enforced on the server.
+The API key is stored encrypted in the option ([API-001](API-001.md)) and localized decrypted, in full, to the admin page. UI ranges and types are not enforced on the server.
 
 ## Observability / debugging
 

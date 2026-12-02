@@ -124,13 +124,14 @@ class Handle_Search {
 		}
 
 		// When search runs, the index D equals the setting (or the index is unbound and matches nothing).
-		$embeddings = Plugin::instance()->data->get_embeddings( [ $search ], $status['dimension'] );
+		// Cached per request and in a transient (SEARCH-001, "Query embedding cache").
+		$embedding = Plugin::instance()->data->get_query_embedding( $search, $status['dimension'] );
 
-		if ( is_wp_error( $embeddings ) ) {
-			return $this->fail( $embeddings );
+		if ( is_wp_error( $embedding ) ) {
+			return $this->fail( $embedding );
 		}
 
-		$hits = $index->search( $embeddings[0], [
+		$hits = $index->search( $embedding, [
 			'post_types' => ! empty( $sources ) ? (array) $sources : [],
 			'threshold'  => floatval( Plugin::instance()->settings->get( 'strictness' ) ),
 			'limit'      => absint( Plugin::instance()->settings->get( 'limit' ) ),

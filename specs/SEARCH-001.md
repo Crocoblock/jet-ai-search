@@ -33,6 +33,13 @@ Adapter retrieval specifications cover [stock MySQL](SEARCH-002.md), [MySQL nati
 - When there are usable semantic hits, pass ranked post IDs to the original query and order by that ID list. Apply the change to that query only, preserving its existing restrictions and WordPress post visibility, including password handling. WordPress controls pagination and rendering.
 - A missing credential, an empty query, an embedding failure, an unavailable index, or an empty result leaves the original keyword search in effect. Backend diagnostics are available to operators.
 
+## Query embedding cache
+
+- `Handle_Search::get_results()` gets the query vector from `Data::get_query_embedding()`, which looks in a per-request memo, then in a transient, and only then calls `Data::get_embeddings()` for that one query. Indexing never uses this cache.
+- The transient name is `jet_ai_search_qe_` plus the MD5 of the model (`Data::EMBEDDING_MODEL`), the requested D and the normalized query: trimmed, whitespace runs collapsed to one space, lowercased with `mb_strtolower`. A change of model or D never reuses a vector. The provider still receives the query as typed; the first spelling seen fills the entry for its normalized form.
+- Only a list of exactly D finite numbers is stored, and a cached value is used only if it is still exactly that; anything else is ignored and the provider is asked again, which replaces it. A `WP_Error` is never stored or memoized.
+- The lifetime defaults to one day (`Data::QUERY_EMBEDDING_CACHE_TTL`) and is filtered by `jet-ai-search/query-embedding-cache-ttl` (`$ttl`, `$dimension`); zero or less keeps only the per-request memo. With a persistent object cache the transient costs no database query. Without one, a repeated query costs one option read instead of an embeddings request, and a new query adds that read plus the transient writes These cache queries are outside API-002 AC-32's search budget, which excludes them ([API-002](API-002.md#snapshot-and-cost)).
+
 ## Acceptance criteria
 
 - [ ] A fragment exactly at the configured distance threshold is excluded.
@@ -40,6 +47,7 @@ Adapter retrieval specifications cover [stock MySQL](SEARCH-002.md), [MySQL nati
 - [ ] A pending or failed activation keeps searches on the previous adapter. After successful activation, new searches use the selected adapter.
 - [ ] A backend receives the expected post-type filter and numeric limit.
 - [ ] No semantic hits or a backend failure leave the original query in effect.
+- [ ] A repeated query with the same model and D is embedded once; another D or an invalid cached value sends a new request, and failures are not cached.
 - [ ] Applying semantic ranking preserves the original query's restrictions and affects that query only.
 
 ## Test plan

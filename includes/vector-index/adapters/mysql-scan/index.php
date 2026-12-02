@@ -2,6 +2,7 @@
 namespace JET_AI_Search\Vector_Index\Adapters\Mysql_Scan;
 
 use JET_AI_Search\Data;
+use JET_AI_Search\Vector_Index\Distance;
 use JET_AI_Search\Vector_Index\Index_Interface;
 use JET_AI_Search\Vector_Index\Transaction;
 
@@ -32,6 +33,11 @@ class Index implements Index_Interface {
 	 * Seconds to wait for the site's index lock (see with_lock()).
 	 */
 	const LOCK_TIMEOUT = 10;
+
+	/**
+	 * Fragment rows read per keyset page during search (SEARCH-002).
+	 */
+	const SEARCH_BATCH = 500;
 
 	/**
 	 * @var DB
@@ -362,64 +368,26 @@ class Index implements Index_Interface {
 			return new \WP_Error( 'jet_ai_search_invalid_query', sprintf( 'The query embedding has %1$d numbers, but the index uses %2$d.', count( $embedding ), $dimension ) );
 		}
 
-		$wpdb  = $this->wpdb();
-		$table = $this->db->table();
-		$sql   = "SELECT ID, post_id, embedding FROM `$table`";
-
-		if ( ! empty( $post_types ) ) {
-			$placeholders = implode( ', ', array_fill( 0, count( $post_types ), '%s' ) );
-			$sql          = $wpdb->prepare( $sql . " WHERE `source` IN ($placeholders)", $post_types );
-		}
-
-		$rows = $wpdb->get_results( $sql );
-
-		if ( $wpdb->last_error ) {
-			return $this->db_error( 'Could not read embeddings for search.' );
-		}
-
 		$embedding = array_map( 'floatval', array_values( $embedding ) );
-		$matches   = [];
+		$best      = $this->scan_best_fragments( $embedding, $post_types, $dimension, $threshold );
 
-		foreach ( (array) $rows as $row ) {
-
-			$vector = json_decode( $row->embedding, true );
-
-			if ( ! is_array( $vector ) || empty( $vector ) ) {
-				continue;
-			}
-
-			if ( count( $vector ) !== $dimension ) {
-				return $this->length_error( absint( $row->post_id ), count( $vector ), $dimension );
-			}
-
-			$distance = self::distance( $vector, $embedding );
-
-			// Strictly below the threshold.
-			if ( $distance < $threshold ) {
-				$matches[] = [
-					'post_id'  => absint( $row->post_id ),
-					'distance' => $distance,
-				];
-			}
-
+		if ( is_wp_error( $best ) ) {
+			return $best;
 		}
 
-		usort( $matches, function ( $a, $b ) {
-			return $a['distance'] <=> $b['distance'];
+		// Ascending distance; equal distances keep row order, so results match the full-scan sort.
+		uasort( $best, function ( $a, $b ) {
+			return $a[1] <=> $b[1] ?: $a[0] <=> $b[0];
 		} );
 
-		// Deduplicate by post keeping the closest fragment, then apply the limit.
 		$hits = [];
-		$seen = [];
 
-		foreach ( $matches as $match ) {
+		foreach ( $best as $post_id => $match ) {
 
-			if ( isset( $seen[ $match['post_id'] ] ) ) {
-				continue;
-			}
-
-			$seen[ $match['post_id'] ] = true;
-			$hits[]                    = $match;
+			$hits[] = [
+				'post_id'  => $post_id,
+				'distance' => $match[1],
+			];
 
 			if ( $limit && count( $hits ) >= $limit ) {
 				break;
@@ -428,6 +396,127 @@ class Index implements Index_Interface {
 		}
 
 		return $hits;
+
+	}
+
+	/**
+	 * Score eligible fragments from one snapshot.
+	 *
+	 * @param  float[]  $embedding Query vector.
+	 * @param  string[] $post_types Optional source filter.
+	 * @param  int      $dimension Index dimension.
+	 * @param  float    $threshold Exclusive cutoff.
+	 * @return array|\WP_Error Best qualifying fragment per post: post_id => [ row ID, distance ].
+	 */
+	private function scan_best_fragments( array $embedding, array $post_types, $dimension, $threshold ) {
+
+		$wpdb       = $this->wpdb();
+		$table      = $this->db->table();
+		$filter     = '';
+		$read_error = 'Could not read embeddings for search.';
+
+		if ( ! empty( $post_types ) ) {
+			$filter = ' AND `source` IN (' . implode( ', ', array_fill( 0, count( $post_types ), '%s' ) ) . ')';
+		}
+
+		$sql           = "SELECT ID, post_id, embedding FROM `$table` WHERE ID > %d$filter ORDER BY ID ASC";
+		$page_sql      = $sql . ' LIMIT %d';
+		$first_args    = array_merge( [ 0 ], $post_types );
+		$connection    = $wpdb->dbh;
+		$owns_snapshot = false;
+
+		// Small indexes need one statement. The extra row tells us when we must restart the scan
+		// in a transaction so that every ranked row comes from the same snapshot.
+		if ( false === $wpdb->query( $wpdb->prepare( $page_sql, array_merge( $first_args, [ self::SEARCH_BATCH + 1 ] ) ) ) || $connection !== $wpdb->dbh ) {
+			return $this->db_error( $read_error );
+		}
+
+		if ( count( $wpdb->last_result ) > self::SEARCH_BATCH ) {
+			$engine = $wpdb->get_var( $wpdb->prepare(
+				'SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s',
+				$table
+			) );
+
+			if ( $connection !== $wpdb->dbh ) {
+				return $this->db_error( $read_error );
+			}
+
+			$can_page = 'InnoDB' === $engine;
+			$refusal  = $can_page ? Transaction::prepare( $wpdb, Transaction::SNAPSHOT ) : null;
+
+			if ( $connection !== $wpdb->dbh ) {
+				return $this->db_error( $read_error );
+			}
+
+			if ( ! $can_page || Transaction::OPEN === $refusal ) {
+				// Use one SELECT for legacy table engines or when the caller owns the transaction.
+				if ( false === $wpdb->query( $wpdb->prepare( $sql, $first_args ) ) || $connection !== $wpdb->dbh ) {
+					return $this->db_error( $read_error );
+				}
+			} elseif ( null !== $refusal || false === $wpdb->query( 'START TRANSACTION READ ONLY, WITH CONSISTENT SNAPSHOT' ) ) {
+				return $this->db_error( 'Could not start reading the search index.' );
+			} else {
+				$owns_snapshot = true;
+			}
+		}
+
+		try {
+			if ( $connection !== $wpdb->dbh ) {
+				return $this->db_error( $read_error );
+			}
+
+			$best    = [];
+			$last_id = 0;
+			$cutoff  = Distance::cutoff( $threshold );
+
+			do {
+				$page_after = $last_id;
+
+				if ( $owns_snapshot && (
+					false === $wpdb->query( $wpdb->prepare( $page_sql, array_merge( [ $last_id ], $post_types, [ self::SEARCH_BATCH ] ) ) ) ||
+					$connection !== $wpdb->dbh
+				) ) {
+					return $this->db_error( $read_error );
+				}
+
+				foreach ( $wpdb->last_result as $row ) {
+					$last_id = (int) $row->ID;
+					$vector  = json_decode( $row->embedding, true );
+
+					if ( ! is_array( $vector ) || empty( $vector ) ) {
+						continue;
+					}
+
+					if ( count( $vector ) !== $dimension ) {
+						return $this->length_error( absint( $row->post_id ), count( $vector ), $dimension );
+					}
+
+					$distance = Distance::within( $vector, $embedding, $dimension, $threshold, $cutoff );
+
+					if ( null === $distance ) {
+						continue;
+					}
+
+					$post_id = absint( $row->post_id );
+
+					// The earliest row wins a tie, as in the former stable sort over the whole scan.
+					if ( ! isset( $best[ $post_id ] ) || $distance < $best[ $post_id ][1] ) {
+						$best[ $post_id ] = [ $last_id, $distance ];
+					}
+				}
+			} while ( $owns_snapshot && count( $wpdb->last_result ) === self::SEARCH_BATCH && $last_id > $page_after );
+
+			if ( $owns_snapshot && ( false === $wpdb->query( 'COMMIT' ) || $connection !== $wpdb->dbh ) ) {
+				return $this->db_error( 'Could not finish reading the search index.' );
+			}
+			$owns_snapshot = false;
+
+			return $best;
+		} finally {
+			if ( $owns_snapshot ) {
+				$wpdb->query( 'ROLLBACK' );
+			}
+		}
 
 	}
 
@@ -764,7 +853,8 @@ class Index implements Index_Interface {
 	}
 
 	/**
-	 * Exact Euclidean distance.
+	 * Exact Euclidean distance. Search uses Vector_Index\Distance, which returns the same value for
+	 * qualifying vectors; this full computation is kept for other callers.
 	 *
 	 * @param  float[] $u
 	 * @param  float[] $v
