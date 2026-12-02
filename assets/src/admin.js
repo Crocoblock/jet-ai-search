@@ -866,8 +866,8 @@ class App extends Component {
 					/>
 					<RangeControl
 						label="Strictness"
-						help="0 - is most 'strict' results, 1 - most 'gentle'. For lower values there are more chances AI search will returns empty results."
-						max={ 1 }
+						help="Only results below this distance qualify. Higher values allow less similar matches."
+						max={ 2 }
 						min={ 0 }
 						step={ 0.01 }
 						value={ this.state.strictness }

@@ -27,7 +27,7 @@ The settings screen has no frontend search widget.
 
 ## User-facing behavior
 
-Select All, By request or None, set strictness (0–1 in hundredths) and a results limit (1–100), and toggle auto-fetch per type. Fetch starts at chunk 1, shows done / total, follows has_next sequentially and clears progress on completion.
+Select All, By request or None, set strictness (Euclidean distance from 0 to 2 in hundredths) and a results limit (1–100), and toggle auto-fetch per type. Fetch starts at chunk 1, shows done / total, follows has_next sequentially and clears progress on completion.
 
 The settings page renders one row per registered adapter, including registered adapters whose probe fails. The table uses the registry order and has five columns.
 
