@@ -336,39 +336,15 @@ class Data {
 		setup_postdata( $post );
 		$post_content = apply_filters( 'the_content', $post->post_content );
 
-		$all_fragmets = array_merge( $post_parser->get_post_fragments( 
-			$post->ID, 
-			$post->post_title, 
+		// PARSE-001: summary (title + excerpt) first, then content fragments, with a title fallback.
+		$all_fragmets = $post_parser->get_post_fragments(
+			$post->ID,
+			$post->post_title,
 			$post->guid,
 			$post_content,
 			$post->post_type,
-		), $post_parser->get_post_fragments( 
-			$post->ID, 
-			$post->post_title, 
-			$post->guid,
-			$post->post_excerpt,
-			$post->post_type,
-		) );
-
-		// Last attempt to get something
-		if ( empty( $all_fragmets ) ) {
-			
-			$post_parser->set_stack_defaults( [
-				'post_id'    => $post->ID,
-				'post_url'   => $post->guid,
-				'post_title' => $post->post_title,
-				'source'     => $post->post_type,
-			] );
-			
-			$title    = $post_parser->prepare_heading( $post->post_title );
-			$fragment = $post_parser->prepare_fragment( $post_content );
-
-			$post_parser->stack_result( [
-				'fragment' => $title . $fragment
-			], true );
-
-			$all_fragmets = $post_parser->get_result();
-		}
+			$post->post_excerpt
+		);
 
 		/**
 		 * Filter 'jet-ai-search/post-fragments' allows to add custom fragments related to the given post.

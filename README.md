@@ -52,6 +52,20 @@ When SQLite is active, AI Search looks in nearby buckets in the live generation 
 
 To relocate private storage, stop site writes, copy every `jet-ai-search-*` file including any `-wal` files, then update `JET_AI_SEARCH_SQLITE_DIR`. In public mode, move the protected directory along with uploads. Keep the files and any backups private.
 
+### Fragment size and cleanup
+
+Each post is cleaned (scripts, navigation, share and related-posts blocks, shortcodes, URLs and boilerplate lines are removed) and split into fragments of about 1,800 characters, never more than 2,400, each starting with the post title and heading path. A post produces at most 12 content fragments plus one summary built from the title and excerpt. Adjust the limits and noise lists with the `jet-ai-search/parser-config` filter, then fetch the content again. [Parser contract](specs/PARSE-001.md)
+
+```php
+add_filter( 'jet-ai-search/parser-config', function( $config, $post_id, $post_type ) {
+	if ( 'product' === $post_type ) {
+		$config['max_fragments'] = 4;
+	}
+	$config['boilerplate'][] = 'add to wishlist';
+	return $config;
+}, 10, 3 );
+```
+
 ### Allow to search by custom field values
 
 Next code snippet allow you to add value from meta field to parsed content fragments. Using this you can run AI search by selected custom field values, not only posts content/excerpt.
