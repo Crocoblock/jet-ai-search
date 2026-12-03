@@ -26,6 +26,18 @@ Enable required post types for auto-fetch. Auto fetch is required to plugin auto
 
 ## Advanced Usage
 
+### WooCommerce product search
+
+With WooCommerce active, go to **Settings → AI Search → WooCommerce** to set **Out-of-stock handling** for AI searches that explicitly request products.
+
+- **Default** keeps the usual AI ranking.
+- **Hide** returns only available semantic matches. Products on backorder count as available.
+- **Show at end** ranks available matches first, then fills the remaining result slots with out-of-stock matches. Each group keeps its semantic order.
+
+For a positive results limit, Hide and Show at end look at up to twice that many ranked candidates. WordPress still applies the query’s visibility rules. If no semantic matches remain, the original keyword search runs with its normal visibility settings. A shorter semantic result list is returned as-is.
+
+Fetching a product adds a plain-text fragment with its current catalog details. Fetch products again to add these details to an existing index or refresh the stored catalog text. Enabled product auto-fetch reads the product after WordPress and WooCommerce finish saving it. Search stock handling uses current WooCommerce stock independently of the embedded text. [Search contract](specs/SEARCH-001.md#woocommerce-stock-policy) · [Fragment contract](specs/PARSE-001.md#woocommerce-product-details)
+
 ### MySQL native vector search
 
 When the MySQL native vector backend is active, AI Search ranks posts by the closest indexed fragment in the live generation. Servers with `DISTANCE()` can rank in SQL, with exact verification when scores are close. MySQL Community ranks in PHP. WordPress keeps its keyword results when semantic retrieval fails or produces no usable post IDs. [Native retrieval contract](specs/SEARCH-003.md)

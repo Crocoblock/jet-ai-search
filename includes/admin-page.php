@@ -7,7 +7,7 @@ if ( ! defined( 'WPINC' ) ) {
 }
 
 /**
- * Admin page manager
+ * Registers and renders the AI Search settings page and its localized form data.
  */
 class Admin_Page {
 	
@@ -54,9 +54,7 @@ class Admin_Page {
 	}
 
 	/**
-	 * Assets + JS data.
-	 * 
-	 * @return [type] [description]
+	 * Enqueue the settings screen assets and provide their core and extension form data.
 	 */
 	public function assets() {
 
@@ -70,14 +68,19 @@ class Admin_Page {
 			true
 		);
 
+		$settings      = Plugin::instance()->settings;
+		$core_settings = $settings->get();
+		unset( $core_settings['extensions'] );
+
 		wp_localize_script( 'jet-ai-search', 'JetAISearchData', [
-			'settings'     => Plugin::instance()->settings->get(),
-			'nonce'        => Plugin::instance()->dispatcher->create_nonce(),
-			'stats'        => Plugin::instance()->data->get_stats(),
-			'stats_error'  => Plugin::instance()->data->get_stats_error_message(),
-			'post_types'   => Plugin::instance()->data->get_fetchable_post_types(),
-			'vector_index' => Plugin::instance()->vector_index->get_vector_index_snapshot(),
-			'embedding'    => Plugin::instance()->data->get_embedding_snapshot(),
+			'settings'          => $core_settings,
+			'settings_sections' => $settings->get_extension_sections(),
+			'nonce'             => Plugin::instance()->dispatcher->create_nonce(),
+			'stats'             => Plugin::instance()->data->get_stats(),
+			'stats_error'       => Plugin::instance()->data->get_stats_error_message(),
+			'post_types'        => Plugin::instance()->data->get_fetchable_post_types(),
+			'vector_index'      => Plugin::instance()->vector_index->get_vector_index_snapshot(),
+			'embedding'         => Plugin::instance()->data->get_embedding_snapshot(),
 		] );
 
 	}

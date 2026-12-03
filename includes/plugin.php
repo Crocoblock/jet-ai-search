@@ -11,7 +11,7 @@ if ( ! defined( 'WPINC' ) ) {
  * @property $admin_page JET_AI_Search\Admin_Page
  * @property $vector_index JET_AI_Search\Vector_Index\Registry
  *
- * Main file
+ * Initializes the AI Search services and optional modules.
  */
 class Plugin {
 
@@ -36,7 +36,7 @@ class Plugin {
 	public $search_handler;
 
 	/**
-	 * Plugin constructor.
+	 * Construct the core services and optional modules, then register their WordPress hooks.
 	 */
 	private function __construct() {
 
@@ -51,6 +51,7 @@ class Plugin {
 
 		$this->admin_page->register();
 		$this->vector_index->switch_job()->register_hooks();
+		new Modules\WooCommerce\Module();
 
 		add_action( 'init', function() {
 			new Auto_Fetch( $this->settings->get( 'auto_fetch' ) );

@@ -7,7 +7,7 @@ if ( ! defined( 'WPINC' ) ) {
 }
 
 /**
- * Loads and saves the site's AI search settings and owns their defaults.
+ * Loads and saves the site's core and registered extension settings.
  *
  * `embedding_dimension` (API-002) has no static default: a site without saved settings resolves to
  * Data::DEFAULT_EMBEDDING_DIMENSION, a saved option without the key to the legacy 1536. It is always
@@ -78,6 +78,94 @@ class Settings {
 	}
 
 	/**
+	 * Return registered select fields with their saved choices or registered defaults.
+	 *
+	 * @return array Registered sections keyed by ID, each with a title and keyed fields.
+	 */
+	public function get_extension_sections() {
+		/**
+		 * Registers select fields for the AI Search settings form.
+		 *
+		 * @param array $sections Sections keyed by integration ID. Each section has a title and
+		 *                        keyed fields with a label, default and a value-to-label choices map.
+		 */
+		$registered = apply_filters( 'jet-ai-search/settings-sections', [] );
+		$stored     = get_option( self::OPTION, [] );
+		$sections   = [];
+		foreach ( (array) $registered as $section_id => $section ) {
+			if ( ! is_string( $section_id ) || sanitize_key( $section_id ) !== $section_id || ! is_string( $section['title'] ?? null ) || ! is_array( $section['fields'] ?? null ) ) {
+				continue;
+			}
+			$fields = [];
+			foreach ( $section['fields'] as $field_id => $field ) {
+				$default = $field['default'] ?? null;
+				$choices = array_filter( (array) ( $field['choices'] ?? [] ), 'is_string' );
+				if ( ! is_string( $field_id ) || sanitize_key( $field_id ) !== $field_id || ! is_string( $field['label'] ?? null ) || ! is_string( $default ) || ! isset( $choices[ $default ] ) ) {
+					continue;
+				}
+				$value = $stored['extensions'][ $section_id ][ $field_id ] ?? null;
+				$fields[ $field_id ] = [
+					'label'   => $field['label'],
+					'choices' => $choices,
+					'default' => $default,
+					'value'   => is_string( $value ) && isset( $choices[ $value ] ) ? $value : $default,
+				];
+			}
+			if ( $fields ) {
+				$sections[ $section_id ] = [ 'title' => $section['title'], 'fields' => $fields ];
+			}
+		}
+		return $sections;
+	}
+
+	/**
+	 * Read the resolved choice for a registered extension field.
+	 *
+	 * @param string $section Integration section ID.
+	 * @param string $field Field ID within the section.
+	 * @return string|false The saved choice or its default, or false for an unregistered field.
+	 */
+	public function get_extension_setting( $section, $field ) {
+		return $this->get_extension_sections()[ $section ]['fields'][ $field ]['value'] ?? false;
+	}
+
+	/**
+	 * Accept submitted choices only for registered fields.
+	 *
+	 * @param mixed $submitted Extension portion of the admin settings payload.
+	 * @return array|\WP_Error Validated changes, or an error for an invalid submitted choice.
+	 */
+	private function prepare_extension_settings( $submitted ) {
+		$changes = [];
+		if ( empty( $submitted ) ) {
+			return $changes;
+		}
+		$error = new \WP_Error( 'jet_ai_search_invalid_extension_setting', __( 'Choose a valid value for the extension settings.', 'jet-ai-search' ) );
+		if ( ! is_array( $submitted ) ) {
+			return $error;
+		}
+		foreach ( $this->get_extension_sections() as $section_id => $section ) {
+			if ( ! array_key_exists( $section_id, $submitted ) ) {
+				continue;
+			}
+			if ( ! is_array( $submitted[ $section_id ] ) ) {
+				return $error;
+			}
+			foreach ( $section['fields'] as $field_id => $field ) {
+				if ( ! array_key_exists( $field_id, $submitted[ $section_id ] ) ) {
+					continue;
+				}
+				$value = $submitted[ $section_id ][ $field_id ];
+				if ( ! is_string( $value ) || ! isset( $field['choices'][ $value ] ) ) {
+					return $error;
+				}
+				$changes[ $section_id ][ $field_id ] = $value;
+			}
+		}
+		return $changes;
+	}
+
+	/**
 	 * Admin request: save the settings form. Answers with the refreshed embedding snapshot (API-002).
 	 *
 	 * @param array      $request    Request with `settings`.
@@ -104,8 +192,8 @@ class Settings {
 	}
 
 	/**
-	 * Validate and store the settings. Omitted keys take their defaults, except `embedding_dimension`,
-	 * which keeps the currently resolved value (so a legacy site's first save stores 1536).
+	 * Validate and store the settings. Omitted extension fields keep their saved values. Omitted
+	 * core keys take their defaults, with `embedding_dimension` retaining its currently resolved value.
 	 *
 	 * Saving a new dimension only stores it: stored vectors, tables and external services are untouched.
 	 * The plaintext `api_key` is trimmed and sealed with Secret_Box before it is written.
@@ -113,7 +201,7 @@ class Settings {
 	 * @param  array $settings Submitted settings.
 	 * @return true|\WP_Error Error, with nothing saved, for an invalid dimension, a dimension change
 	 *                        while a backend switch or re-index is pending, or an API key that cannot
-	 *                        be encrypted.
+	 *                        be encrypted, or an invalid registered extension choice.
 	 */
 	public function update_settings( $settings = [] ) {
 		
@@ -123,6 +211,10 @@ class Settings {
 
 		if ( $submitted && null === $dimension ) {
 			return new \WP_Error( 'jet_ai_search_invalid_dimension', __( 'Choose an embedding dimension of 256, 512, 768, 1024 or 1536.', 'jet-ai-search' ) );
+		}
+		$extensions = $this->prepare_extension_settings( $settings['extensions'] ?? [] );
+		if ( is_wp_error( $extensions ) ) {
+			return $extensions;
 		}
 
 		foreach ( $this->defaults as $key => $default ) {
@@ -138,7 +230,7 @@ class Settings {
 
 		// Checking for a pending job and saving share the lock that starting a job takes, so a job can
 		// never record a dimension this save is about to replace.
-		$saved = Vector_Index\Switch_Job::with_dimension_lock( function () use ( $prepared, $dimension ) {
+		$saved = Vector_Index\Switch_Job::with_dimension_lock( function () use ( $prepared, $dimension, $extensions ) {
 
 			$current = Data::get_embedding_dimension( true );
 
@@ -147,6 +239,12 @@ class Settings {
 			}
 
 			$prepared['embedding_dimension'] = null === $dimension ? $current : $dimension;
+			$stored = get_option( self::OPTION, [] );
+			$stored_extensions = $stored['extensions'] ?? [];
+			$merged_extensions = array_replace_recursive( is_array( $stored_extensions ) ? $stored_extensions : [], $extensions );
+			if ( $merged_extensions ) {
+				$prepared['extensions'] = $merged_extensions;
+			}
 
 			update_option( Plugin::instance()->slug(), $prepared, false );
 

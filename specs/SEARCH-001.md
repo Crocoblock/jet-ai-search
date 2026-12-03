@@ -33,6 +33,18 @@ Adapter retrieval specifications cover [stock MySQL](SEARCH-002.md), [MySQL nati
 - When there are usable semantic hits, pass ranked post IDs to the original query and order by that ID list. Apply the change to that query only, preserving its existing restrictions and WordPress post visibility, including password handling. WordPress controls pagination and rendering.
 - A missing credential, an empty query, an embedding failure, an unavailable index, or an empty result leaves the original keyword search in effect. Backend diagnostics are available to operators.
 
+### Runtime hooks
+
+- `jet-ai-search/search-candidate-limit` receives the positive configured limit and the eligible `WP_Query`. An integration may return a larger integer limit for the adapter lookup. A configured limit of zero goes directly to the adapter with its existing unlimited-result semantics and retrieval bounds.
+- `jet-ai-search/search-result-ids` receives ranked candidate IDs after application of `post__in` and `post__not_in`, the `WP_Query`, and the configured limit. A zero-only inclusion list leaves no semantic candidates. Return an ordered subset of integer candidate IDs. Core drops invented IDs and duplicates, then applies the configured maximum. An empty selection keeps the keyword query. A `WP_Error` keeps the keyword query and fires `jet-ai-search/search-failed`.
+- Direct calls to `Handle_Search::get_results()` use the configured limit and have no `WP_Query` context.
+
+### WooCommerce stock policy
+
+The active module applies stock policy only to semantic searches explicitly requesting `product` as a scalar or as the only array entry. Default uses the ordinary adapter window and makes no stock lookup. Hide and Show at end make one adapter call with the ordinary threshold and a finite window of up to twice the configured limit. Core applies the query’s inclusion and exclusion restrictions within that window before selection. On storefront product searches, the module preserves the caller’s inclusion list alongside the WooCommerce catalog inclusion list. The module reads current parent product stock from WooCommerce in batches, skips candidates with missing stock status, and groups backorders with available products. [WooCommerce search contract](WC-001.md#product-search)
+
+Hide keeps only available candidates. Show at end puts available candidates first and fills any remaining slots with out-of-stock candidates. Each group keeps adapter order. Native visibility and pagination apply to the selected IDs. A short nonempty semantic selection receives no keyword results. When no semantic IDs remain, WordPress runs its original keyword query with its original ordering and visibility rules, including its ordinary handling of unavailable products.
+
 ## Query embedding cache
 
 - `Handle_Search::get_results()` gets the query vector from `Data::get_query_embedding()`, which looks in a per-request memo, then in a transient, and only then calls `Data::get_embeddings()` for that one query. Indexing never uses this cache.

@@ -29,7 +29,7 @@ No background queue, snapshot isolation or scheduled reconciliation is implement
 
 data.dispatch_fetch counts passwordless published posts, takes ten at offset 10 × (chunk − 1), and returns done, total and has_next. Zero published posts return 0/0/false immediately. Each post becomes the global post for the_content filters. Parse the body and excerpt, apply the fragment filter, and call wp_reset_postdata. The writer sends the chunk’s fragments in one embedding request and pairs response rows by array position. After successful embedding, group the fragments by post and pass each complete set to the active backend’s replace operation. Provider and backend failures become JSON errors in manual fetch.
 
-Nonempty auto_fetch registers save_post_{type} and delete_post. Each save synchronously indexes one post. Permanent deletion calls the active backend to remove the post when its type is enabled. data.dispatch_clear calls the active backend to clear the site index.
+Nonempty auto_fetch registers save_post_{type} and delete_post. The default save callback indexes one post synchronously. When WooCommerce is active, the module coalesces enabled product saves per site and post ID at request shutdown so the normal indexing callback sees persisted catalog details. Permanent deletion calls the active backend to remove the post when its type is enabled. data.dispatch_clear calls the active backend to clear the site index.
 
 While the embedding status is not `ready` ([API-002](API-002.md)), data.dispatch_fetch is refused with a JSON error and auto-fetch saves are skipped without parsing or embedding; permanent deletion still removes the post.
 
@@ -38,6 +38,8 @@ Manual fetch, auto-fetch, deletion and clear participate in the switch coordinat
 ## Extensibility
 
 jet-ai-search/post-fragments receives the combined fragments, WP_Post and parser. The post-type selector includes publicly_queryable types except attachment, revision, nav_menu_item, elementor_library, jet-engine and jet-theme-core.
+
+The `jet-ai-search/auto-fetch-save-callback` filter receives the indexing callback and the enabled post type. A replacement callback receives the saved post ID and `WP_Post`. A deferred callback must index in the original site context and account for a post being deleted before it runs.
 
 ## Performance considerations
 

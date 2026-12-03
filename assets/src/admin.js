@@ -584,16 +584,30 @@ const dimensionOptions = [
 	{ label: '1536 (full)', value: '1536' },
 ];
 
+/** Renders the core and registered extension settings and the index administration controls. */
 class App extends Component {
 
+	/**
+	 * Initialize the form with the server's saved core and extension values.
+	 *
+	 * @param {Object} props Localized settings, section descriptions, and index snapshots.
+	 */
 	constructor( props ) {
 
 		super( props );
+		const extensions = Object.create( null );
+		for ( const [ sectionId, section ] of Object.entries( props.settingsSections || {} ) ) {
+			extensions[ sectionId ] = Object.create( null );
+			for ( const [ fieldId, field ] of Object.entries( section.fields ) ) {
+				extensions[ sectionId ][ fieldId ] = field.value;
+			}
+		}
 		this.state = {
 			fetch_post_type: 'post',
 			done: 0,
 			total: 0,
 			...this.props.data,
+			extensions: extensions,
 			// Saved dimension, compared with the form value to show the inline warning (API-002).
 			saved_dimension: this.props.data.embedding_dimension,
 			// Auto-fetch types as last saved, for the re-index preselection.
@@ -658,6 +672,10 @@ class App extends Component {
 		return window.ajaxurl + '?action=jet_ai_search_dispatch&nonce=' + window.JetAISearchData.nonce;
 	}
 
+	/**
+	 * Submit core and extension choices and refresh the embedding status on success.
+	 * A failed save reports the error and leaves the edited form available for retry.
+	 */
 	saveOptions() {
 		this.setState( { saving: true } );
 		wp.apiFetch( {
@@ -672,6 +690,7 @@ class App extends Component {
 					limit: this.state.limit,
 					auto_fetch: this.state.auto_fetch,
 					embedding_dimension: this.state.embedding_dimension,
+					extensions: this.state.extensions,
 				},
 			}
 		} ).then( ( response ) => {
@@ -698,6 +717,42 @@ class App extends Component {
 			this.setState( { saving: false } );
 			alert( error );
 		} );
+	}
+
+	/**
+	 * Render registered sections and bind their controls to the same settings save action.
+	 *
+	 * @return {Array} Extension section cards in registration order.
+	 */
+	renderExtensionSections() {
+		return Object.entries( this.props.settingsSections || {} ).map( ( [ sectionId, section ] ) => (
+			<Card key={ sectionId }>
+				<CardHeader>
+					<Heading level={ 3 }>{ section.title }</Heading>
+				</CardHeader>
+				<CardBody>
+					{ Object.entries( section.fields ).map( ( [ fieldId, field ] ) => (
+						<SelectControl
+							key={ fieldId }
+							label={ field.label }
+							value={ this.state.extensions[ sectionId ][ fieldId ] }
+							options={ Object.entries( field.choices ).map( ( [ value, label ] ) => ( { value, label } ) ) }
+							onChange={ ( value ) => this.setState( ( state ) => ( {
+								extensions: {
+									...state.extensions,
+									[ sectionId ]: { ...state.extensions[ sectionId ], [ fieldId ]: value },
+								},
+							} ) ) }
+						/>
+					) ) }
+				</CardBody>
+				<CardFooter>
+					<Button variant="primary" onClick={ () => this.saveOptions() } disabled={ this.state.saving }>
+						{ this.saveButtonLabel() }
+					</Button>
+				</CardFooter>
+			</Card>
+		) );
 	}
 
 	clearData() {
@@ -821,6 +876,7 @@ class App extends Component {
 		}
 	}
 
+	/** @return {Object} The complete settings screen, with integration cards after the core controls. */
 	render() {
 
 		return ( <div
@@ -1020,6 +1076,7 @@ class App extends Component {
 					</Card>
 				</FlexBlock>
 			</Flex>
+		{ this.renderExtensionSections() }
 		</div> );
 	}
 
@@ -1031,6 +1088,7 @@ if ( controlEl ) {
 	render(
 		<App
 			data={ window.JetAISearchData.settings }
+			settingsSections={ window.JetAISearchData.settings_sections }
 			stats={ window.JetAISearchData.stats }
 			postTypes={ window.JetAISearchData.post_types }
 			statsError={ window.JetAISearchData.stats_error }

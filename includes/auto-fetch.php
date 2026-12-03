@@ -7,12 +7,17 @@ if ( ! defined( 'WPINC' ) ) {
 }
 
 /**
- * Auto fetch manager
+ * Registers indexing and cleanup hooks for the configured WordPress post types.
  */
 class Auto_Fetch {
 
 	private $post_types = [];
 
+	/**
+	 * Register the save callback for each enabled type and the shared delete callback.
+	 *
+	 * @param string[] $post_types Types configured for auto-fetch.
+	 */
 	public function __construct( array $post_types = [] ) {
 
 		$this->post_types = $post_types;
@@ -22,7 +27,14 @@ class Auto_Fetch {
 		}
 
 		foreach ( $this->post_types as $post_type ) {
-			add_action( 'save_post_' . $post_type, [ $this, 'fetch_post' ], 10, 2 );
+			/**
+			 * Wraps an enabled type's auto-fetch callback when its data is saved after the post hook.
+			 *
+			 * @param callable $callback Accepts the post ID and WP_Post to index.
+			 * @param string   $post_type Enabled type whose WordPress hook receives the callback.
+			 */
+			$callback = apply_filters( 'jet-ai-search/auto-fetch-save-callback', [ $this, 'fetch_post' ], $post_type );
+			add_action( 'save_post_' . $post_type, $callback, 10, 2 );
 		}
 
 		add_action( 'delete_post', [ $this, 'clear_auto_fetched' ], 10, 2 );

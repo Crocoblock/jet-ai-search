@@ -140,6 +140,12 @@ When the post yields no content fragment and no summary, but the title or cleane
 - `jet-ai-search/parser-config` (`$config, $post_id, $type`) returns the configuration array above. It is read once per `get_post_fragments()` call.
 - `prepare_fragment()` and `prepare_heading()` stay public so filter callbacks clean their own text the same way (README example). `prepare_fragment()` uses the resolved configuration for the post when called through its fragment filter.
 
+### WooCommerce product details
+
+When WooCommerce is active, its fragment filter appends one plain-text row for an indexed parent product. In order, the fields are product name, current selling price with store currency, readable stock status, SKU, short description, categories, tags, brand, and attributes. Variable prices show the minimum and maximum when they differ. Category, tag, brand, and global attribute terms use display names. Each attribute is written with its label followed by a colon and its values. Empty fields are omitted and zero prices are retained.
+
+The details row uses the existing post metadata. Its 8,000-byte UTF-8 budget reserves room for labels and trims oversized values so later fields can fit. Ordinary parser fragments, filter arguments, and fragment helpers follow the same contract. Variations and other post types gain no details row. Existing indexed products gain the row on their next normal indexing pass. [WooCommerce indexing contract](WC-001.md#product-indexing)
+
 ## Performance considerations
 
 - Parsing is in memory and linear in the content size. The body and any excerpt each get one DOM, and the fallback reuses the cleaned body blocks.

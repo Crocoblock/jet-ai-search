@@ -15,11 +15,11 @@ if ( ! defined( 'WPINC' ) ) {
 class DB {
 
 	/**
-	 * Cached table existence flag.
+	 * Cached table existence by site-prefixed table name.
 	 *
-	 * @var bool|null
+	 * @var array<string, bool>
 	 */
-	private $table_exists = null;
+	private $table_exists = [];
 
 	/**
 	 * Returns WPDB instance
@@ -138,18 +138,18 @@ class DB {
 	 */
 	public function is_table_exists( $force = false ) {
 
-		if ( null !== $this->table_exists && ! $force ) {
-			return $this->table_exists;
-		}
-
 		$wpdb  = $this->wpdb();
 		$table = $this->table();
 
-		$this->table_exists = ( $table === $wpdb->get_var(
+		if ( isset( $this->table_exists[ $table ] ) && ! $force ) {
+			return $this->table_exists[ $table ];
+		}
+
+		$this->table_exists[ $table ] = ( $table === $wpdb->get_var(
 			$wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) )
 		) );
 
-		return $this->table_exists;
+		return $this->table_exists[ $table ];
 
 	}
 

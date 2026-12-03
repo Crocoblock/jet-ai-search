@@ -35,6 +35,24 @@ tests/bin/test-servers.sh stop
 
 The servers ignore any global `my.cnf` (`--no-defaults`).
 
+## WooCommerce acceptance
+
+Point `JET_AI_SEARCH_TEST_WC_PLUGIN` at `woocommerce.php` in a disposable copy of WooCommerce with built-in brands. Set `WP_CORE_DIR` to a disposable WordPress copy and select a dedicated `JET_AI_SEARCH_TEST_DB_NAME` ending in `_tests` on the loopback MySQL 9 server. The bootstrap loads WooCommerce and creates its tables before WordPress initializes the catalog. Indexing cases use a loopback fake embedding provider.
+
+```sh
+vendor/bin/phpunit --do-not-cache-result --group woocommerce
+```
+
+Unset `JET_AI_SEARCH_TEST_WC_PLUGIN`, select a separate disposable database, and run `vendor/bin/phpunit --do-not-cache-result --group woocommerce-inactive` to check core flows without WooCommerce.
+
+For the browser cases, install WordPress into a separate disposable document root, use a different `_tests` database, and serve it on `127.0.0.1`. Activate Jet AI Search and WooCommerce and install `tests/bin/woocommerce-admin-extension.php` as a must-use plugin on that fixture. Start with cleared AI Search fixture settings so the tests can observe the initial defaults. Set `JET_AI_SEARCH_TEST_BROWSER_URL`, `JET_AI_SEARCH_TEST_BROWSER_USER`, `JET_AI_SEARCH_TEST_BROWSER_PASSWORD`, and `JET_AI_SEARCH_TEST_CHROMIUM` to the fixture URL, credentials, and Chromium executable. Install `playwright-core` in a temporary directory and point `NODE_PATH` at its `node_modules` folder.
+
+```sh
+node tests/bin/woocommerce-admin.cjs
+```
+
+Deactivate WooCommerce on the fixture and run with `JET_AI_SEARCH_TEST_BROWSER_INACTIVE=1` for the inactive UI case. [Acceptance record](WOOCOMMERCE-acceptance.md)
+
 ## SQLite bucket storage verification
 
 The standalone PHP 8 tests use PDO SQLite and scripted WordPress services. They need no MySQL server.

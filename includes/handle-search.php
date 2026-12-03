@@ -38,6 +38,11 @@ class Handle_Search {
 		return $args;
 	}
 
+	/**
+	 * Apply eligible semantic results to this WordPress query or retain its keyword search.
+	 *
+	 * @param \WP_Query $query Search query to restrict and order by the selected IDs.
+	 */
 	public function handle_search( $query ) {
 
 		if ( ! $query->is_search() ) {
@@ -62,25 +67,73 @@ class Handle_Search {
 			$post_type = is_array( $queried_post_type ) ? $queried_post_type : [ $queried_post_type ];
 		}
 
-		$result_ids = $this->get_results( $search, $post_type );
+		$limit = absint( Plugin::instance()->settings->get( 'limit' ) );
+		$expanded_limit = $limit;
+		if ( $limit ) {
+			/**
+			 * Allows an integration to expand the candidate window for a finite semantic search.
+			 *
+			 * @param int       $limit Configured maximum number of semantic results.
+			 * @param \WP_Query $query Eligible WordPress query.
+			 */
+			$expanded_limit = apply_filters( 'jet-ai-search/search-candidate-limit', $limit, $query );
+		}
+		$candidate_limit = is_int( $expanded_limit ) ? max( $limit, $expanded_limit ) : $limit;
+		$result_ids = $this->retrieve_results( $search, $post_type, $candidate_limit );
 
 		if ( empty( $result_ids ) ) {
 			return;
 		}
 
-		// Preserve an existing inclusion restriction on the original query.
-		$existing_in = array_filter( array_map( 'absint', (array) $query->get( 'post__in' ) ) );
-
-		if ( ! empty( $existing_in ) ) {
-			$result_ids = array_values( array_intersect( $result_ids, $existing_in ) );
+		$included = (array) $query->get( 'post__in' );
+		if ( $included ) {
+			// WordPress treats [ 0 ] as a restriction that matches no posts.
+			$result_ids = array_intersect( $result_ids, array_map( 'absint', $included ) );
 		}
 
+		$excluded = (array) $query->get( 'post__not_in' );
+		if ( $excluded ) {
+			// WordPress skips post__not_in when the semantic results set post__in.
+			$result_ids = array_diff( $result_ids, array_map( 'absint', $excluded ) );
+		}
 		if ( empty( $result_ids ) ) {
 			return;
+		}
+		$result_ids = array_values( $result_ids );
+
+		/**
+		 * Filters ranked IDs after the query's existing inclusion and exclusion lists have been applied.
+		 * Return an ordered subset, an empty array for keyword fallback, or WP_Error on failure.
+		 *
+		 * @param int[]     $result_ids Eligible semantic candidate IDs in adapter order.
+		 * @param \WP_Query $query      WordPress query that will receive the results.
+		 * @param int       $limit      Configured semantic result limit or zero for unlimited.
+		 */
+		$filtered = apply_filters( 'jet-ai-search/search-result-ids', $result_ids, $query, $limit );
+		if ( is_wp_error( $filtered ) ) {
+			$this->fail( $filtered );
+			return;
+		}
+		if ( is_array( $filtered ) && $filtered !== $result_ids ) {
+			$filtered   = array_filter( $filtered, 'is_int' );
+			$result_ids = array_values( array_unique( array_intersect( $filtered, $result_ids ) ) );
+		}
+		if ( empty( $result_ids ) ) {
+			return;
+		}
+		if ( $limit && count( $result_ids ) > $limit ) {
+			$result_ids = array_slice( $result_ids, 0, $limit );
 		}
 
 		$query->set( 'post__in', $result_ids );
 		$query->set( 'orderby', 'post__in' );
+
+		/**
+		 * Fires after the final ranked IDs are applied to a semantic search.
+		 *
+		 * @param \WP_Query $query Search query with its ranked post__in list.
+		 */
+		do_action( 'jet-ai-search/ranked-query', $query );
 
 		$this->ranked_query = $query;
 		add_filter( 'posts_search', [ $this, 'replace_search_sql' ], 10, 2 );
@@ -88,13 +141,25 @@ class Handle_Search {
 	}
 
 	/**
-	 * Get ranked post IDs for the search string.
+	 * Get ranked post IDs with the configured adapter limit for a direct caller.
 	 *
-	 * @param  string         $search
+	 * @param  string         $search  Search string to embed.
 	 * @param  string[]|false $sources Post types filter.
 	 * @return int[]|false False when semantic search can't be used, so keyword search stays in effect.
 	 */
 	public function get_results( $search = '', $sources = false ) {
+		return $this->retrieve_results( $search, $sources, absint( Plugin::instance()->settings->get( 'limit' ) ) );
+	}
+
+	/**
+	 * Embed the query and make one ranked lookup, reporting retrieval errors through the failure hook.
+	 *
+	 * @param string         $search Search text.
+	 * @param string[]|false $sources Optional post type filter.
+	 * @param int            $limit Candidate limit or zero for unlimited retrieval.
+	 * @return int[]|false Ranked IDs or false when semantic search yields no usable hits.
+	 */
+	private function retrieve_results( $search, $sources, $limit ) {
 
 		$this->last_error = null;
 
@@ -134,7 +199,7 @@ class Handle_Search {
 		$hits = $index->search( $embedding, [
 			'post_types' => ! empty( $sources ) ? (array) $sources : [],
 			'threshold'  => floatval( Plugin::instance()->settings->get( 'strictness' ) ),
-			'limit'      => absint( Plugin::instance()->settings->get( 'limit' ) ),
+			'limit'      => $limit,
 		] );
 
 		if ( is_wp_error( $hits ) ) {

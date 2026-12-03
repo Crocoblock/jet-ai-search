@@ -28,6 +28,17 @@ define( 'WP_TESTS_PHPUNIT_POLYFILLS_PATH', dirname( __DIR__ ) . '/vendor/yoast/p
 
 require Test_Env::tests_dir() . '/includes/functions.php';
 
+$jet_ai_search_wc_plugin = getenv( 'JET_AI_SEARCH_TEST_WC_PLUGIN' );
+if ( $jet_ai_search_wc_plugin ) {
+	define( 'WP_HTTP_BLOCK_EXTERNAL', true );
+	tests_add_filter( 'muplugins_loaded', static function () use ( $jet_ai_search_wc_plugin ) {
+		require $jet_ai_search_wc_plugin;
+	}, 5 );
+	tests_add_filter( 'plugins_loaded', static function () {
+		WC_Install::create_tables();
+	}, 20 );
+}
+
 tests_add_filter( 'muplugins_loaded', function () {
 	require dirname( __DIR__ ) . '/jet-ai-search.php';
 } );

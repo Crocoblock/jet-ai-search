@@ -59,6 +59,12 @@ settings.dispatch_update checks nonce, capability and nonempty settings. Ordinar
 
 ## Extensibility
 
+Filter `jet-ai-search/settings-sections` on requests that read or save extension settings. Key sections by a unique integration ID. Each section provides a `title` and keyed `fields`. Each field provides a string `label`, a string `default`, and a `choices` map of value to label. Every default must be a registered choice. Use lowercase keys accepted by `sanitize_key()` for section and field IDs. The admin app displays these sections in registration order after the core sections. Every Update Settings button submits the same form.
+
+The server saves approved choices under `extensions[section][field]` in the settings option. Registered choices are validated as strings against the field’s map. An invalid registered choice rejects the settings save. Unknown submitted fields are ignored, and a save preserves omitted values, including values of inactive integrations. `Settings::get_extension_setting( $section, $field )` returns the resolved choice or `false` if the field is unregistered. The settings screen receives registered fields and their resolved values in `JetAISearchData.settings_sections`.
+
+When WooCommerce is active, the module registers a WooCommerce section with the Out-of-stock handling field. Its choices are Default (`default`), Hide (`hide`), and Show at end (`show_at_end`). Default applies on an existing or fresh installation without a saved choice. [Search behavior](SEARCH-001.md#woocommerce-stock-policy)
+
 On the plugin settings page, PHP exports the adapter snapshot to the existing global `window.JetAISearchData.vector_index` alongside settings, nonce, stats and post_types. The snapshot contains:
 
 - `adapters` — an ordered array of records containing `id`, `name`, `description`, `setup_instructions` (ordered text steps), `supported` (boolean), and `reason` (text, empty when supported).

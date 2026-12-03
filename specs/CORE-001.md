@@ -29,6 +29,8 @@ Remote ingestion and fine-tuning have no registered workflow.
 
 On plugins_loaded, jet_ai_search() defines version (0.1.0), file, base, path and URL constants and loads Plugin. Its singleton registers the namespace autoloader, constructs the admin, settings, indexing, dispatch, and search services, registers the settings page, and defers Auto_Fetch construction to init. The plugin owns the backend registry. Services use the same active vector index strategy resolved from the saved setting as described in [STORE-001](STORE-001.md).
 
+The singleton instantiates the WooCommerce module. The module owns its activation gate and hooks under `includes/modules/woocommerce/`. It registers integrations only after WooCommerce has fired `woocommerce_loaded`.
+
 wp_ajax_jet_ai_search_dispatch accepts object.method from request parameters, falling back to a decoded JSON body. The router requires two dot-separated components, a method containing dispatch_, an existing service and a callable method. Invalid routes return without a plugin response.
 
 ## Extensibility
